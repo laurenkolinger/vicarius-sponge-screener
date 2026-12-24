@@ -1,4 +1,4 @@
-"""One screening dataset: its data folder, its store, its settings, and its tracking queue.
+"""One screening dataset: its data folder, store, settings, watched stretches, added species, and queues.
 
 Standalone, the screener has one workspace, the ``--data-dir`` folder. In
 VICARIUS mode every run folder is a workspace of its own, opened the first
@@ -20,10 +20,13 @@ from pathlib import Path
 from typing import Any, Callable, List, Mapping, Optional, Sequence, Tuple
 
 from screener import runstate
+from screener.coverage import WATCHED_FILE, WatchStore
+from screener.custom_species import load_custom_species, save_custom_species
 from screener.settings import Settings, load_settings, save_settings, validate_annotator
 from screener.species import PIN_KEYS, Species, validate_pins
 from screener.store import ObservationStore
 from screener.tracking import Tracker
+from screener.video_export import VideoExporter
 
 SETTINGS_FILE = "settings.json"
 SETTINGS_FIELDS = ("annotator", "pins")
@@ -31,21 +34,27 @@ EXPORTS_FOLDER = "exports"
 NO_ANNOTATOR = "annotator: empty; type your initials in the Annotator field first"
 
 TrackerFactory = Callable[[ObservationStore], Tracker]
+VideoExportFactory = Callable[["Workspace"], VideoExporter]
 FileSignature = Optional[Tuple[int, int, int]]
 
 
 class Workspace:
-    """The store, settings, and tracker of one data folder.
+    """The store, settings, watched stretches, added species, tracker, and video export of one data folder.
 
     Attributes:
         name: The VICARIUS run folder name, or None for the standalone data folder.
         data_dir: The folder with observations.csv, videos_screened.csv,
-            frames/, crops/, tracks/, trash/, .lock, and settings.json.
+            frames/, crops/, tracks/, trash/, .lock, settings.json,
+            watched.json, and custom_species.csv.
         identity: ``(device, inode)`` of data_dir when it was opened, so a run
             folder deleted and made again under the same name is noticed.
         project_file: The run's project.json, or None standalone.
         store: The ObservationStore of data_dir.
+        watch: The watched stretches of every video, kept in watched.json.
         tracker: The tracking queue that writes into this store's tracks/.
+        video_export: The background job that renders this data folder's
+            videos with their IDs drawn on, or None when no factory was given.
+        export_lock: Held while a package of this data folder is written.
     """
 
     def __init__(
@@ -57,8 +66,9 @@ class Workspace:
         default_export_root: Optional[Path] = None,
         name: Optional[str] = None,
         project_file: Optional[Path] = None,
+        make_video_export: Optional[VideoExportFactory] = None,
     ) -> None:
-        """Open the data folder, read its settings, and start its tracker.
+        """Open the data folder, read its settings and added species, and start its tracker.
 
         Args:
             data_dir: The data folder. It is created when missing.
@@ -69,6 +79,7 @@ class Workspace:
                 none; None keeps the app default.
             name: The run folder name, or None standalone.
             project_file: The run's project.json, or None standalone.
+            make_video_export: Builds the video export job for this workspace, or None for none.
 
         Raises:
             ValueError, StoreError: From ObservationStore.
@@ -77,8 +88,11 @@ class Workspace:
         self.name = name
         self.data_dir = Path(data_dir)
         self.project_file = project_file
-        self._species = list(species)
+        self._added_species = load_custom_species(self.data_dir, [item.code for item in species])
+        self._species = [*species, *self._added_species]
         self.store = ObservationStore(self.data_dir, self._species, site_names)
+        self.watch = WatchStore(self.data_dir / WATCHED_FILE)
+        self.export_lock = threading.Lock()
         folder = self.data_dir.stat()
         # A folder made again under the same name usually gets a new inode; when
         # the disk reuses the old one, the settings re-read still sees the new
@@ -90,10 +104,49 @@ class Workspace:
         self._settings_signature = self._signature()
         self._settings = load_settings(self._settings_path, self._species, default_export_root)
         self.tracker = make_tracker(self.store)
+        self.video_export: Optional[VideoExporter] = make_video_export(self) if make_video_export is not None else None
 
     def close(self) -> None:
-        """Stop this workspace's tracker."""
+        """Stop this workspace's video export job, then its tracker."""
+        if self.video_export is not None:
+            self.video_export.close()
         self.tracker.close()
+
+    # ----- species -----
+
+    @property
+    def species(self) -> List[Species]:
+        """The species list of this data folder: the configured species, then the added ones."""
+        with self._settings_lock:
+            return list(self._species)
+
+    def find_or_add_species(self, name: str, new_species: Callable[[List[str]], Species], add_guide_entry: Callable[[Species], None]) -> Species:
+        """Return the species with this name, adding it to this data folder's list when it is new.
+
+        Args:
+            name: The cleaned name, compared without regard to case.
+            new_species: Builds the new species from the codes already taken.
+            add_guide_entry: Writes its guide entry. It runs first, so a guide
+                that cannot take the species leaves the list unchanged.
+
+        Returns:
+            The known or the added species.
+
+        Raises:
+            ValueError: From new_species when no code is free.
+            OSError: When the guide or custom_species.csv cannot be written.
+        """
+        with self._settings_lock:
+            known = next((item for item in self._species if item.name.casefold() == name.casefold()), None)
+            if known is not None:
+                return known
+            added = new_species([item.code for item in self._species])
+            add_guide_entry(added)
+            save_custom_species(self.data_dir, [*self._added_species, added])
+            self._added_species.append(added)
+            self._species.append(added)
+            self.store.add_species(added)
+            return added
 
     # ----- settings -----
 

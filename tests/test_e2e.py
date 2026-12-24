@@ -27,6 +27,7 @@ import threading
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
@@ -265,6 +266,9 @@ class RunningApp:
         # who typed LO once: settings.json remembers it.
         self.data_dir.mkdir(parents=True, exist_ok=True)
         (self.data_dir / "settings.json").write_text(json.dumps({"annotator": "LO"}), encoding="utf-8")
+        # The guide opens with the page, so every test needs one to load.
+        (self.data_dir / "guide").mkdir(parents=True)
+        (self.data_dir / "guide" / "guide.json").write_text('{"species": []}', encoding="utf-8")
         self.app = ScreenerApp(self.data_dir, folder / "cache", CONFIG_DIR, STATIC_DIR, bucket_url, 0)
         self.server = make_server(self.app, "127.0.0.1", 0)
         self.url = "http://127.0.0.1:%d/" % self.app.port
@@ -535,7 +539,7 @@ def assert_paused(after: Dict[str, Any], what: str) -> None:
 def test_pick_inner(drive: Callable[[str], Dict[str, Any]], app: RunningApp) -> None:
     """A click opens the wheel, one click on the key 1 slice saves, and the video stays paused on the picked frame."""
     facts = drive("pick_inner")["facts"]
-    assert facts["wheel"]["mode"] == "new" and facts["wheel"]["hubLabel"] == "Later"
+    assert facts["wheel"]["mode"] == "new" and facts["wheel"]["hubLabel"] == "Review"
     assert facts["wheel"]["inner"][0] == "1:%s" % PINS["1"]
     assert facts["wheel"]["inner"] == ["%s:%s" % (key, code) for key, code in PINS.items()]
     assert facts["pausedWithWheelOpen"] is True
@@ -611,7 +615,7 @@ def test_step_then_pick(drive: Callable[[str], Dict[str, Any]], app: RunningApp)
 def test_later_and_cancel(drive: Callable[[str], Dict[str, Any]], app: RunningApp) -> None:
     """Space saves a Later point with LATER in both file names and leaves the video paused; Escape adds nothing and plays on."""
     facts = drive("later_and_cancel")["facts"]
-    assert facts["hub"] == "Later"
+    assert facts["hub"] == "Review"
     rows = read_rows(app)
     assert len(rows) == 1
     row = rows[0]
@@ -682,30 +686,6 @@ def test_unlabel_saved(drive: Callable[[str], Dict[str, Any]], app: RunningApp) 
     assert tally["total"] == 0 and tally["unlabeled"] == 1
 
 
-def test_done_refused(drive: Callable[[str], Dict[str, Any]], app: RunningApp) -> None:
-    """A Later point reopens a done video; Done is refused while the video holds a Later point."""
-    facts = drive("done_refused")["facts"]
-    assert facts["afterDone"] == {"status": "done", "button": "Done", "pressed": "true"}
-    reopened = facts["afterReopen"]
-    assert reopened["status"] == "in progress" and reopened["button"] == "Mark done" and reopened["pressed"] == "false"
-    assert "back in progress" in reopened["toast"]["message"] and reopened["toast"]["kind"] == "info"
-    assert any("back in progress" in toast["text"] for toast in reopened["toastsOnScreen"])
-    assert reopened["browserBadge"].startswith("in progress")
-    posts = facts["laterPost"]
-    assert [post["status"] for post in posts] == [201, 201]
-    assert posts[0]["reopened"] is False and posts[1]["reopened"] is True and posts[1]["species"] == ""
-    refusal = facts["afterRefusal"]
-    assert refusal["status"] == "in progress" and refusal["button"] == "Mark done"
-    assert "unlabeled" in refusal["toast"]["message"] and refusal["toast"]["kind"] == "error"
-    assert refusal["doneRequests"] == 1, "only the first D press may reach the server"
-    assert read_screened(app)[KEY_2024]["Status"] == "in progress"
-    status, answer = post_json(app, "/api/videos/done", {"key": KEY_2024, "done": True})
-    assert status == 400 and "unlabeled" in answer["error"]
-    assert read_screened(app)[KEY_2024]["Status"] == "in progress"
-    rows = read_rows(app)
-    assert [row["LabelStatus"] for row in rows] == ["labeled", "unlabeled"]
-
-
 def test_fullscreen(drive: Callable[[str], Dict[str, Any]]) -> None:
     """F puts the theater in full screen; the wheel stays inside the view and re-centers when the button toggles."""
     facts = drive("fullscreen")["facts"]
@@ -762,6 +742,123 @@ def test_shift_digit_plays_on(drive: Callable[[str], Dict[str, Any]], app: Runni
         assert_playing(after["clock"], what)
     for row in rows:
         assert_images(app, row, row["SpeciesCode"], SUFFIX_2024)
+
+
+def test_add_genus(drive: Callable[[str], Dict[str, Any]]) -> None:
+    """A genus typed in the wheel joins the list after a confirmation, tags the mark, and survives a reload."""
+    facts = drive("add_genus")["facts"]
+    assert "Enter adds cinachyrella" in facts["readout"]
+    assert facts["confirmed"] == "Add Cinachyrella to the species list?"
+    assert facts["rows"][0]["SpeciesCode"] == "CINA"
+    assert facts["afterReload"] == ["Cinachyrella"]
+
+
+def test_old_name_search(drive: Callable[[str], Dict[str, Any]]) -> None:
+    """Typing a species' earlier name in the wheel finds it under its current name."""
+    facts = drive("old_name_search")["facts"]
+    assert facts["typed"] == "compressa"
+    assert facts["rows"][0]["SpeciesCode"] == "ACOM"
+
+
+def test_panes_resize(drive: Callable[[str], Dict[str, Any]]) -> None:
+    """Handles resize every pane, the video keeps its room, sizes survive a reload, and a double-click resets."""
+    facts = drive("panes_resize")["facts"]
+    before, dragged = facts["before"], facts["dragged"]
+    assert abs(dragged["left"] - before["left"] - 60) <= 2, facts
+    assert abs(dragged["right"] - before["right"] - 50) <= 2, facts
+    assert abs(dragged["guide"] - before["guide"] - 70) <= 2, facts
+    assert abs(dragged["review"] - before["review"] - 40) <= 3, facts
+    assert facts["crushed"]["stage"] >= 250, facts["crushed"]
+    assert facts["guideSmallest"]["guide"] <= 222, facts["guideSmallest"]
+    assert abs(facts["afterReload"]["left"] - dragged["left"]) <= 2
+    assert abs(facts["afterReset"]["left"] - before["left"]) <= 2
+    assert abs(facts["keyboard"]["end"] - facts["keyboard"]["start"] - 16) <= 1
+
+
+def test_compare_view(drive: Callable[[str], Dict[str, Any]], app: RunningApp) -> None:
+    """C shows one panel per target species in phase order, follows the pointer, and uses the chosen photo."""
+    write_guide_fixture(app.data_dir, list(PINS.values()) + ["SAUR"])
+    facts = drive("compare_view")["facts"]
+    assert [code for code, _ in facts["tiles"]] == ["ACAU", "CDEL", "MLAE", "CPLI", "AFUL", "ACRA", "ACOM", "XMUT"]
+    assert [tier for _, tier in facts["tiles"]] == ["original"] * 4 + ["added"] * 4
+    assert facts["count"] == "8 species"
+    assert facts["imagesLoaded"].startswith("/guide/ACAU/")
+    assert facts["withPhase3"] > 8
+    assert facts["noPhases"] == [0, "0 species"]
+    assert facts["rowAfterReopen"] > 100
+    assert facts["largeAfterEnter"] is False
+    assert facts["current"] == "AFUL"
+    assert facts["openedSpecies"] == "ACAU"
+    assert facts["chosen"]
+    assert facts["panelPhoto"].endswith(facts["chosen"])
+    assert facts["viewAfterReload"] == "compare"
+
+
+def test_export_download(drive: Callable[[str], Dict[str, Any]]) -> None:
+    """Export puts one zip with the tracked video in the browser's downloads and leaves the page where it was; the seal sits top left."""
+    for old in OUT_DIR.glob("spongeGroundTruth_*"):
+        old.unlink()
+    facts = drive("export_download")["facts"]
+    assert facts["toast"].startswith("Downloading spongeGroundTruth_")
+    assert facts["stillOnPage"] == "/"
+    assert facts["seal"]["loaded"] is True and facts["seal"]["left"] < 30 and facts["seal"]["top"] < 15 and facts["seal"]["width"] == 32
+    downloads = list(OUT_DIR.glob("spongeGroundTruth_*.zip"))
+    assert len(downloads) == 1, downloads
+    with zipfile.ZipFile(downloads[0]) as opened:
+        assert opened.testzip() is None
+        names = opened.namelist()
+    assert any(name.endswith("/observations.csv") for name in names)
+    assert any("/frames/" in name for name in names) and any("/crops/" in name for name in names)
+    assert any("/videos_tracked/" in name and name.endswith("_tracked.mp4") for name in names)
+    assert facts["secondButton"] is True
+    assert facts["label"] == "Export"
+    assert facts["goWithNone"] == "Export 0 videos"
+    assert facts["goWithAll"] == "Export 1 video"
+    downloads[0].unlink()
+
+
+def test_coverage_grid(drive: Callable[[str], Dict[str, Any]]) -> None:
+    """Playing part of a clip shows in the grid, and time behind the open grid does not count."""
+    facts = drive("coverage_grid")["facts"]
+    covered = [gap for gap in facts["watched"]["watched"]["gaps"] if gap[0] < facts["closedAt"] and gap[1] > facts["openedAt"]]
+    assert len(covered) == 1, facts["watched"]
+    assert abs(covered[0][0] - facts["openedAt"]) < 1 and abs(covered[0][1] - facts["closedAt"]) < 1, covered
+    assert [code for code, _ in facts["headers"]] == ["ACAU", "CDEL", "MLAE", "CPLI", "AFUL", "ACRA", "ACOM", "XMUT"]
+    assert [tier for _, tier in facts["headers"]] == ["original"] * 4 + ["added"] * 4
+    row = next(item for item in facts["grid"] if item["key"] == KEY_2024)
+    assert row["video"] == "BIT T1"
+    assert 0 < int(row["watched"].rstrip("%")) < 100, row
+    assert row["cells"] == [["0", "open"]] * 8
+    assert facts["narrowOverflow"] is False
+    assert facts["closed"] is True
+
+
+def test_pin_colors(drive: Callable[[str], Dict[str, Any]], app: RunningApp) -> None:
+    """Part 1 keys are green and Part 2 keys pink, in any mode; Part 3 and empty keys stay gray; resting on a key shows its species in the guide."""
+    write_guide_fixture(app.data_dir, list(PINS.values()))
+    facts = drive("pin_colors")["facts"]
+    green, pink, gray = facts["colors"]["green"], facts["colors"]["pink"], facts["colors"]["line"]
+    expected = {
+        "ACAU": ("original", green), "CDEL": ("original", green), "MLAE": ("original", green), "CPLI": ("original", green),
+        "AFUL": ("added", pink), "ACRA": ("added", pink), "ACOM": ("added", pink), "XMUT": ("added", pink),
+        "": ("other", gray),
+    }
+    for keys in (facts["defaults"], facts["marking"]):
+        assert len(keys) == 10
+        for key in keys:
+            tier, color = expected[key["code"]]
+            assert key["tier"] == tier and key["border"] == color, key
+            if tier != "other":
+                assert key["ink"] == color, key
+    assert facts["hoverFilter"] == "brightness(1.3)"
+    assert sum(key["tier"] == "original" for key in facts["defaults"]) == 4
+    assert sum(key["tier"] == "added" for key in facts["defaults"]) == 4
+    assert all("Green:" in key["label"] for key in facts["defaults"] if key["tier"] == "original")
+    assert all("Pink:" in key["label"] for key in facts["defaults"] if key["tier"] == "added")
+    assert facts["guideOpen"] is True and facts["gridOff"] is False
+    nine = next(key for key in facts["repinned"] if key["slot"] == "9")
+    assert nine["code"] == "SAUR" and nine["tier"] == "other" and nine["border"] == gray, nine
+    assert "Gray:" in nine["label"]
 
 
 def test_screenshots(drive: Callable[[str], Dict[str, Any]]) -> None:

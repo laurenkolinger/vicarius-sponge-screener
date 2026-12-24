@@ -1,5 +1,5 @@
 /**
- * End-to-end driver for Sponge Screener: one scenario per run, in a headless Chrome that
+ * End-to-end driver for Sponge Lab: one scenario per run, in a headless Chrome that
  * tests/test_e2e.py started. The driver speaks the Chrome DevTools Protocol over a
  * WebSocket, sends real mouse and key events, reads the page through window.__screener,
  * and prints one JSON line with what it saw. It asserts nothing about the app. The pytest
@@ -1040,45 +1040,6 @@ const SCENARIOS = {
     s.fact('afterUnlabel', await readAfterPick(s));
   },
 
-  /** A done video that gets a Later point reopens; a video with a Later point refuses Done. */
-  async done_refused(s, config) {
-    await loadApp(s);
-    await openVideo(s, config, config.key2024);
-    s.step('save a labeled sighting, then press D');
-    await clickPicture(s, 0.30, 0.40);
-    await waitWheel(s, 'new');
-    await s.key('1');
-    await waitRows(s, 1);
-    await s.key('d');
-    await s.waitFor(`${S}.state.videoStatus === 'done'`, 'the video to read done');
-    s.fact('afterDone', await s.evaluate(`({ status: ${S}.state.videoStatus, button: document.getElementById('done-label').textContent, pressed: document.getElementById('done').getAttribute('aria-pressed') })`));
-    s.step('save a Later point in the done video');
-    await rewindIfLate(s);
-    await clickPicture(s, 0.60, 0.55);
-    await waitWheel(s, 'new');
-    await s.key('Space');
-    await waitRows(s, 2);
-    await s.waitFor(`/back in progress/.test(${S}.state.lastToast ? ${S}.state.lastToast.message : '')`, 'the "back in progress" toast');
-    s.fact('afterReopen', await s.evaluate(`({
-      status: ${S}.state.videoStatus,
-      button: document.getElementById('done-label').textContent,
-      pressed: document.getElementById('done').getAttribute('aria-pressed'),
-      toast: ${S}.state.lastToast,
-      toastsOnScreen: Array.from(document.querySelectorAll('#toasts .toast')).map((node) => ({ kind: node.dataset.kind, text: node.dataset.text })),
-      browserBadge: (document.querySelector('.video-row[aria-current="true"] .badge') || {}).textContent,
-    })`));
-    s.fact('laterPost', await s.evaluate(`window.__e2e.log.filter((entry) => entry.url === '/api/observations').map((entry) => ({ status: entry.status, reopened: entry.body && entry.body.reopened, species: entry.body && entry.body.row && entry.body.row.SpeciesCode }))`));
-    s.step('press D with the Later point in the video');
-    await s.key('d');
-    await s.waitFor(`/unlabeled/.test(${S}.state.lastToast ? ${S}.state.lastToast.message : '')`, 'the refusal toast');
-    s.fact('afterRefusal', await s.evaluate(`({
-      status: ${S}.state.videoStatus,
-      button: document.getElementById('done-label').textContent,
-      toast: ${S}.state.lastToast,
-      doneRequests: window.__e2e.log.filter((entry) => entry.url === '/api/videos/done').length,
-    })`));
-  },
-
   /** F enters full screen, the wheel stays inside it, the button re-centers an open wheel. */
   async fullscreen(s, config) {
     await loadApp(s);
@@ -1195,6 +1156,8 @@ const SCENARIOS = {
   /** The guide docks beside the video by default and never covers it; the dock button lets it float. */
   async guide_dock(s, config) {
     await loadApp(s);
+    await s.waitFor(`!document.getElementById('guide').hidden`, 'the guide to open by default');
+    await s.key('i');
     await openVideo(s, config, config.key2024);
     const layout = `(() => {
       const box = (id) => { const b = document.getElementById(id).getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width }; };
@@ -1221,6 +1184,8 @@ const SCENARIOS = {
   /** With the guide open, the lit wheel species shows in it; a closed guide stays closed; logged species lead the outer ring. */
   async wheel_follows_guide(s, config) {
     await loadApp(s);
+    await s.waitFor(`!document.getElementById('guide').hidden`, 'the guide to open by default');
+    await s.key('i');
     await openVideo(s, config, config.key2024);
     const guideCode = `document.getElementById('guide-species').value`;
     s.step('open the guide, then the wheel');
@@ -1644,6 +1609,281 @@ const SCENARIOS = {
     s.step('click the panel button');
     await clickElement(s, '#deck-toggle');
     s.fact('afterButton', await readDeck(s));
+  },
+
+  /** Type a new genus in the wheel, confirm it, and find it again after a reload. */
+  async add_genus(s, config) {
+    await loadApp(s);
+    await openVideo(s, config, config.key2024);
+    await s.evaluate('window.confirm = (text) => { window.__confirmed = text; return true; }');
+    s.step('click, then type cinachyrella and press Enter');
+    await clickPicture(s, 0.30, 0.40);
+    await waitWheel(s, 'new');
+    for (const letter of 'cinachyrella') {
+      await s.key(letter);
+    }
+    s.fact('readout', await s.evaluate(`document.querySelector('#wheel .wheel-readout').textContent`));
+    await s.key('Enter');
+    s.fact('rows', await waitRows(s, 1));
+    s.fact('confirmed', await s.evaluate('window.__confirmed'));
+    s.step('reload and look for it');
+    await reloadApp(s, 'the page after adding a genus');
+    s.fact('afterReload', await s.evaluate(`${S}.state.species.filter((item) => item.code === 'CINA').map((item) => item.name)`));
+  },
+
+  /** Type a species' old name in the wheel and pick what it finds with Enter. */
+  async old_name_search(s, config) {
+    await loadApp(s);
+    await openVideo(s, config, config.key2024);
+    s.step('click, then type compressa and press Enter');
+    await clickPicture(s, 0.30, 0.40);
+    await waitWheel(s, 'new');
+    for (const letter of 'compressa') {
+      await s.key(letter);
+    }
+    s.fact('typed', await s.evaluate(`${S}.wheel().query`));
+    await s.key('Enter');
+    s.fact('rows', await waitRows(s, 1));
+  },
+
+  /** Drag each handle, reload, and double-click a handle back to its default. */
+  async panes_resize(s, config) {
+    await loadApp(s);
+    await openVideo(s, config, config.key2024);
+    const width = (selector) => `document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().width`;
+    const height = (selector) => `document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect().height`;
+    const center = (id) => s.evaluate(`(() => { const box = document.querySelector(${JSON.stringify(id)}).getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    const drag = async (id, dx, dy) => {
+      const from = await center(id);
+      await s.mouse('mouseMoved', from.x, from.y, { buttons: 0 });
+      await s.mouse('mousePressed', from.x, from.y, { buttons: 1 });
+      await s.mouse('mouseMoved', from.x + dx, from.y + dy, { buttons: 1 });
+      await s.mouse('mouseReleased', from.x + dx, from.y + dy, { buttons: 0 });
+      await sleep(STILL_MS);
+    };
+    const read = async () => ({
+      left: await s.evaluate(width('.browser')),
+      right: await s.evaluate(width('.log')),
+      guide: await s.evaluate(width('#guide')),
+      review: await s.evaluate(height('.log-later')),
+      stage: await s.evaluate(width('#stage')),
+    });
+    s.step('read the first sizes');
+    await sleep(LAYOUT_SETTLE_MS);
+    s.fact('before', await read());
+    s.step('drag the handles');
+    await drag('#pane-left', 60, 0);
+    await drag('#pane-right', -50, 0);
+    await drag('#pane-guide', -70, 0);
+    await drag('.log-later .pane-handle', 0, -40);
+    s.fact('dragged', await read());
+    s.step('try to crush the video');
+    await drag('#pane-guide', -2000, 0);
+    s.fact('crushed', await read());
+    await drag('#pane-guide', 2000, 0);
+    s.fact('guideSmallest', await read());
+    s.step('reload');
+    await reloadApp(s, 'the page with saved sizes');
+    await sleep(LAYOUT_SETTLE_MS);
+    s.fact('afterReload', await read());
+    s.step('double-click the left handle');
+    const spot = await center('#pane-left');
+    await s.mouse('mouseMoved', spot.x, spot.y, { buttons: 0 });
+    await s.evaluate(`document.getElementById('pane-left').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    await sleep(STILL_MS);
+    s.fact('afterReset', await read());
+    s.step('move a handle with the keyboard');
+    await s.evaluate(`document.getElementById('pane-left').focus()`);
+    const start = await s.evaluate(width('.browser'));
+    await s.key('ArrowRight');
+    s.fact('keyboard', { start, end: await s.evaluate(width('.browser')) });
+  },
+
+  /** Open the compare view, change the phases, follow a key, and choose a photo. */
+  async compare_view(s, config) {
+    await loadApp(s);
+    await s.key('p');
+    await openVideo(s, config, config.key2024);
+    const tiles = `[...document.querySelectorAll('#guide-images .compare-tile')].map((tile) => [tile.dataset.code, tile.dataset.tier])`;
+    s.step('press C');
+    await s.key('c');
+    await s.waitFor(`document.querySelectorAll('#guide-images .compare-tile').length > 0`, 'the compare panels');
+    s.fact('tiles', await s.evaluate(tiles));
+    s.fact('count', await s.evaluate(`document.getElementById('guide-count').textContent`));
+    s.fact('imagesLoaded', await s.evaluate(`document.querySelector('#guide-images .compare-tile img').getAttribute('src')`));
+    await s.shot('compare-1280x800');
+    s.step('show Phase 3');
+    await clickElement(s, '.compare-phase[data-tier="other"]');
+    s.fact('withPhase3', await s.evaluate(`document.querySelectorAll('#guide-images .compare-tile').length`));
+    await clickElement(s, '.compare-phase[data-tier="other"]');
+    s.step('turn every phase off, then back on');
+    await clickElement(s, '.compare-phase[data-tier="original"]');
+    await clickElement(s, '.compare-phase[data-tier="added"]');
+    s.fact('noPhases', await s.evaluate(`[document.querySelectorAll('.compare-tile').length, document.getElementById('guide-count').textContent]`));
+    await clickElement(s, '.compare-phase[data-tier="original"]');
+    await clickElement(s, '.compare-phase[data-tier="added"]');
+    s.step('close and reopen the guide');
+    await s.key('i');
+    await s.key('i');
+    await sleep(STILL_MS);
+    s.fact('rowAfterReopen', await s.evaluate(`parseInt(document.getElementById('guide-images').style.getPropertyValue('--compare-row'), 10)`));
+    s.step('rest the pointer on key 2');
+    const key = await s.evaluate(`(() => { const box = document.querySelector('.pin-slot[data-slot="2"] .pin-choose').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    await s.mouse('mouseMoved', key.x, key.y, { buttons: 0 });
+    await s.waitFor(`document.querySelector('.compare-tile[data-code="AFUL"][data-current="true"]')`, 'the panel of key 2 to light up');
+    s.fact('current', await s.evaluate(`document.querySelector('.compare-tile[data-current="true"]').dataset.code`));
+    s.step('open one species from its panel');
+    await clickElement(s, '.compare-tile[data-code="ACAU"] .compare-name');
+    await s.waitFor(`document.getElementById('guide').dataset.view === 'species' && document.querySelectorAll('#guide-images .guide-star').length > 0`, 'the species view');
+    s.fact('openedSpecies', await s.evaluate(`document.getElementById('guide-species').value`));
+    s.step('press Enter on a star');
+    await s.evaluate(`document.querySelectorAll('#guide-images .guide-star')[1].focus()`);
+    await s.key('Enter');
+    await s.waitFor(`document.querySelectorAll('#guide-images .guide-star')[1].getAttribute('aria-pressed') === 'true'`, 'Enter to choose the photo');
+    s.fact('largeAfterEnter', await s.evaluate(`Boolean(document.getElementById('guide-large'))`));
+    s.step('choose the third photo');
+    await s.evaluate(`document.querySelectorAll('#guide-images .guide-star')[2].click()`);
+    await s.waitFor(`document.querySelectorAll('#guide-images .guide-star')[2].getAttribute('aria-pressed') === 'true'`, 'the star to fill');
+    const chosen = await s.evaluate(`${S}.state.species.find((item) => item.code === 'ACAU').exemplar`);
+    s.fact('chosen', chosen);
+    await s.key('c');
+    await s.waitFor(`document.querySelector('.compare-tile[data-code="ACAU"] img')`, 'the panel again');
+    s.fact('panelPhoto', await s.evaluate(`document.querySelector('.compare-tile[data-code="ACAU"] img').getAttribute('src')`));
+    s.step('reload');
+    await reloadApp(s, 'the page in compare view');
+    await s.waitFor(`document.querySelectorAll('#guide-images .compare-tile').length > 0`, 'the compare panels after a reload');
+    s.fact('viewAfterReload', await s.evaluate(`document.getElementById('guide').dataset.view`));
+  },
+
+  /** Save a sighting, click Export, and let Chrome download the zip. */
+  async export_download(s, config) {
+    await loadApp(s);
+    await s.call('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: path.resolve(OUT_DIR) });
+    await openVideo(s, config, config.key2024);
+    s.step('save a sighting');
+    await clickPicture(s, 0.30, 0.40);
+    await waitWheel(s, 'new');
+    await s.key('1');
+    await waitRows(s, 1);
+    s.step('click Export');
+    await clickElement(s, '#export');
+    await s.waitFor(`document.querySelectorAll('#export-list input').length === 2`, 'the export choices to list the site and its video');
+    s.step('leave the whole site out, then put it back');
+    await s.evaluate(`document.querySelector('#export-list input').click()`);
+    s.fact('goWithNone', await s.evaluate(`document.getElementById('export-go').disabled && document.getElementById('export-go').textContent`));
+    await s.evaluate(`document.querySelector('#export-list input').click()`);
+    s.fact('goWithAll', await s.evaluate(`document.getElementById('export-go').textContent`));
+    await clickElement(s, '#export-go');
+    await s.waitFor(`${S}.state.lastToast && ${S}.state.lastToast.message.startsWith('Downloading ')`, 'the download to start');
+    s.fact('toast', await s.evaluate(`${S}.state.lastToast.message`));
+    s.fact('stillOnPage', await s.evaluate(`document.getElementById('export').disabled === false && location.pathname`));
+    s.fact('secondButton', await s.evaluate(`document.getElementById('export-videos') === null`));
+    s.fact('label', await s.evaluate(`document.getElementById('export').textContent`));
+    s.fact('seal', await s.evaluate(`(() => { const img = document.querySelector('.brand-seal'); const box = img.getBoundingClientRect(); return { loaded: img.naturalWidth > 0, left: box.left, top: box.top, width: box.width }; })()`));
+    await sleep(LAYOUT_SETTLE_MS * 2);
+  },
+
+  /** Play part of a clip and read the coverage grid. */
+  async coverage_grid(s, config) {
+    const [wideW, wideH] = SIZE_PRESETS.wide;
+    const [narrowW, narrowH] = SIZE_PRESETS.narrow;
+    const readGrid = () => s.evaluate(`[...document.querySelectorAll('#coverage-grid tbody tr')].map((row) => ({
+      key: row.dataset.key,
+      video: row.querySelector('th').textContent,
+      watched: row.querySelector('.coverage-watched').textContent,
+      unlabeled: row.querySelector('.coverage-number').textContent,
+      cells: [...row.querySelectorAll('.coverage-cell')].map((cell) => [cell.querySelector('.coverage-count').textContent, cell.dataset.state]),
+    }))`);
+    await loadApp(s);
+    s.step('set the 1280 x 800 viewport');
+    await s.call('Emulation.setDeviceMetricsOverride', { width: wideW, height: wideH, deviceScaleFactor: 1, mobile: false });
+    await openVideo(s, config, config.key2024, 0);
+    await stablePicture(s);
+    s.step('play with the coverage grid open over the video for a stretch');
+    await s.waitFor(`${V}.currentTime > 2`, 'the clip to play past 2 s');
+    await clickElement(s, '#coverage-toggle');
+    s.fact('openedAt', await s.evaluate(`${V}.currentTime`));
+    await s.waitFor(`${V}.currentTime > 5`, 'the clip to play past 5 s');
+    await s.key('Escape');
+    s.fact('closedAt', await s.evaluate(`${V}.currentTime`));
+    await s.waitFor(`${V}.currentTime > 6.5`, 'the clip to play past 6.5 s');
+    await s.evaluate(`${V}.pause()`);
+    await s.waitFor(`${V}.paused`, 'the video to pause');
+    await sleep(STILL_MS);
+    s.fact('watched', await s.evaluate(`fetch('/api/videos/watched', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Screener': '1' },
+      body: JSON.stringify({ key: ${JSON.stringify(config.key2024)}, ranges: [], duration: null }) })
+      .then((answer) => answer.json())`));
+    s.step('open the coverage grid');
+    await clickElement(s, '#coverage-toggle');
+    await s.waitFor(`document.querySelector('#coverage-grid tbody tr')`, 'the coverage grid');
+    s.fact('headers', await s.evaluate(`[...document.querySelectorAll('.coverage-species')].map((cell) => [cell.textContent, cell.dataset.tier])`));
+    s.fact('grid', await readGrid());
+    await s.shot('coverage-1280x800');
+    s.step('set the 946 x 700 viewport');
+    await s.call('Emulation.setDeviceMetricsOverride', { width: narrowW, height: narrowH, deviceScaleFactor: 1, mobile: false });
+    await sleep(LAYOUT_SETTLE_MS);
+    s.fact('narrowOverflow', await s.evaluate(`document.getElementById('coverage').scrollWidth > document.getElementById('coverage').clientWidth`));
+    await s.shot('coverage-946x700');
+    s.step('press Escape');
+    await s.key('Escape');
+    s.fact('closed', await s.evaluate(`document.getElementById('coverage').hidden`));
+  },
+
+  /** Read the key colors with the default pins and with a Part 3 species on key 9, and photograph them. */
+  async pin_colors(s, config) {
+    const readKeys = () => s.evaluate(`[...document.querySelectorAll('.pin-slot')].map((slot) => ({
+      slot: slot.dataset.slot,
+      code: slot.dataset.code,
+      tier: slot.dataset.tier,
+      border: getComputedStyle(slot.querySelector('.pin-choose')).borderTopColor,
+      ink: getComputedStyle(slot.querySelector('.pin-code')).color,
+      label: slot.querySelector('.pin-choose').getAttribute('aria-label'),
+    }))`);
+    const [wideW, wideH] = SIZE_PRESETS.wide;
+    const [narrowW, narrowH] = SIZE_PRESETS.narrow;
+    await loadApp(s);
+    s.step('set the 1280 x 800 viewport and show the keys');
+    await s.call('Emulation.setDeviceMetricsOverride', { width: wideW, height: wideH, deviceScaleFactor: 1, mobile: false });
+    if (!(await readDeck(s)).shown) await s.key('p');
+    await openVideo(s, config, config.key2024);
+    await stablePicture(s);
+    s.fact('defaults', await readKeys());
+    s.step('rest the pointer on key 2');
+    const keyTwo = await s.evaluate(`(() => { const box = document.querySelector('.pin-slot[data-slot="2"] .pin-choose').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    await s.mouse('mouseMoved', keyTwo.x, keyTwo.y, { buttons: 0 });
+    await s.waitFor(`document.getElementById('guide-species').value === 'AFUL'`, 'the guide to show the species of key 2');
+    s.fact('guideOpen', await s.evaluate(`!document.getElementById('guide').hidden`));
+    s.fact('gridOff', await s.evaluate(`${S}.state.grid`));
+    s.fact('colors', await s.evaluate(`(() => {
+      const probe = document.createElement('i');
+      document.body.append(probe);
+      const read = (name) => { probe.style.color = 'var(' + name + ')'; return getComputedStyle(probe).color; };
+      const colors = { green: read('--green'), pink: read('--mark'), line: read('--line-strong') };
+      probe.remove();
+      return colors;
+    })()`));
+    await s.shot('keys-1280x800');
+    s.step('hover over key 1');
+    const keyOne = await s.evaluate(`(() => { const box = document.querySelector('.pin-slot[data-slot="1"] .pin-choose').getBoundingClientRect(); return { x: box.x + box.width / 2, y: box.y + box.height / 2 }; })()`);
+    await s.mouse('mouseMoved', keyOne.x, keyOne.y);
+    await sleep(STILL_MS);
+    s.fact('hoverFilter', await s.evaluate(`getComputedStyle(document.querySelector('.pin-slot[data-slot="1"] .pin-choose')).filter`));
+    await s.mouse('mouseMoved', 1, 1);
+    s.step('look while marking');
+    await clickPicture(s, 0.30, 0.40);
+    await waitWheel(s, 'new');
+    s.fact('marking', await readKeys());
+    await s.key('Escape');
+    s.step('set the 946 x 700 viewport');
+    await s.call('Emulation.setDeviceMetricsOverride', { width: narrowW, height: narrowH, deviceScaleFactor: 1, mobile: false });
+    await sleep(LAYOUT_SETTLE_MS);
+    await s.shot('keys-946x700');
+    s.step('pin a Part 3 species to key 9');
+    await s.evaluate(`fetch('/api/settings', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Screener': '1' },
+      body: JSON.stringify({ pins: { ...${S}.state.pins, 9: 'SAUR' } }) }).then((answer) => answer.status)`);
+    await reloadApp(s, 'the page with the new pin');
+    s.fact('repinned', await readKeys());
   },
 
   /** Screenshots: the wheel at two window sizes and in full screen, a Later mark, and a flash label. */

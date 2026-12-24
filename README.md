@@ -2,7 +2,7 @@
 
 Sponge Screener lets a person build sponge ground truth from TCRMP transect video, one click and one species pick per sighting.
 
-- Tags: TCRMP, AI (working tags) | Version: 1.3.0 | Status: draft VICARIUS module | Owner: Lauren K Olinger
+- Tags: TCRMP, AI (working tags) | Version: 1.4.0 | Status: draft VICARIUS module | Owner: Lauren K Olinger
 - Repo: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener) (public) | Related studies: none yet
 
 ## What it does and why it exists
@@ -117,17 +117,17 @@ Hold Shift while picking (click or key) to save and play on in one step. The pan
 
 The timestamp convention matches the January package: the moment the sponge sits closest to the center of the frame.
 
-### Later points and the To label list
+### Review points and the Review list
 
 The hub of the wheel (or Space) saves the point without a species. A Later point is a full row: its frame and crop save at once, `LabelStatus` reads `unlabeled`, and `LATER` takes the place of the species code in both file names (`ID004_LATER_TOPLEFT_BIT_T1.jpg`). Later marks draw as an amber dashed ring with a `?` tag, and amber ticks mark them on the scrub bar.
 
-The To label list in the right panel shows every Later point across all videos of the run, newest first. A click on one opens that video, seeks to the point, and opens the wheel on it, with Keep in the hub. Picking a species gives the point its label and renames its frame and crop to the new code. The ID and the `LoggedAt` time stay.
+The Review list in the right panel shows every Review point across all videos of the data folder (the run, under VICARIUS), newest first. A click on one opens that video, seeks to the point, and opens the wheel on it, with Keep in the hub. Picking a species gives the point its label and renames its frame and crop to the new code. The ID and the `LoggedAt` time stay.
 
-To change a saved sighting, click its mark, paused or playing; the video pauses and the wheel opens for that row. Its readout starts with `Changing ID001 ACAU`, also while the pointer rests on the hub (`Changing ID001 ACAU. Space or click: Unlabel`), and the hub ring turns bold white (amber on a Later point). Picking another species relabels it, and the hub (Unlabel) turns it into a Later point.
+To change a saved sighting, click its mark, paused or playing; the video pauses and the wheel opens for that row. Its readout starts with `Changing ID001 ACAU`, also while the pointer rests on the hub (`Changing ID001 ACAU. Space or click: Unlabel`), and the hub ring turns bold white (amber on a Review point) and keeps that color when lit, so it never reads like a new mark. Picking another species relabels it, and the hub (Unlabel) turns it into a Review point.
 
-To delete the sighting, press Backspace (the Mac delete key) or Delete in that wheel with no filter typed. The readout reads `Press delete again to delete ID004 ACAU` (or `ID004, Later point`) and the hub ring turns red. A second press within 3 seconds deletes the row, moves its frame, its crop, and its track to `trash/`, closes the wheel, and leaves the video paused. Any other key, a move of the pointer to another slice, or 3 seconds without the second press keeps the sighting.
+To delete the sighting, press Backspace (the Mac delete key) or Delete in that wheel with no filter typed. The readout reads `Press delete again to delete ID004 ACAU` (or `ID004, Review point`) and the hub ring turns red. A second press within 3 seconds deletes the row, moves its frame, its crop, and its track to the trash, closes the wheel, and leaves the video paused; the toast reads `Deleted ID004 ACAU`. Any other key, a move of the pointer to another slice, or 3 seconds without the second press keeps the sighting.
 
-Later points stay out of the species tally, the Done status, and the export. The Done button refuses while a video holds Later points, because a done video tells OnDeck that missing pinned species are absent. Saving a Later point in a done video, or unlabeling one of its sightings, moves that video back to in progress.
+Review points stay out of the species tally and the export. A video finishes by itself once every second is watched and nothing is left to review; saving a Review point in a done video, or unlabeling one of its sightings, moves that video back to in progress.
 
 ### Full screen
 
@@ -157,6 +157,80 @@ The full-screen button in the transport row and the F key fill the screen with t
 - The list shows "offline copy": the bucket could not be reached, so the list comes from the saved listing; press Refresh to try again.
 - Two windows on two different runs never mix: each names its own run on every call.
 
+## Coverage
+
+The Coverage button opens a grid of the 8 target species (ID guide Parts 1 and 2)
+by every video in the folder on screen, so a zero can be told apart from a video
+nobody finished. Each cell shows your count and, when a January file is present,
+the January count after a J. An amber cell means January logged the species and
+nothing is tagged yet. A cell reads none only when every second was watched and
+nothing is left to review.
+
+The app records a stretch as watched while the video plays forward, at any speed
+on the speed control, with the tab in view and neither the Coverage grid nor the
+shortcuts card open. Seeks, arrow-key scrubbing, and frame steps do not count, and
+a gap of 1 second or less counts as watched. The app cannot tell whether you were
+looking at the screen, so a video left playing counts as watched. A video finishes
+by itself once every second is watched and nothing is left to review.
+Viewing from before this feature was never recorded, so watched time starts
+at zero.
+
+To show the January counts, copy the January `observations.csv` to
+`data/reference_observations.csv` (under VICARIUS, `reference_observations.csv` in the run folder).
+
+## Compare species and resize panes
+
+Press C or click **Compare** in the guide for one photo of each species, side by side beside the video. Phases 1 and 2 show first, and the phase buttons add or hide a phase. Click a photo to enlarge it, or a name to see all of that species' photos. To choose which photo stands for a species, click the star on it in the species view. A species with no guide photo shows your first crop of it.
+
+Drag the edge between any two panes to resize them, or focus the edge and use the arrow keys. Double-click an edge for the default size. The app remembers your sizes in this browser.
+
+## Export
+
+**Export** opens a list of the sites and videos with sightings. Uncheck what you want left out, and the app remembers that in this browser. You then download one zip with the tables, frames, crops, and each chosen video, in `videos_tracked/`, with every ID and species code drawn on its tracked position in the phase colors. Review points show in amber on the videos and stay out of the tables. Rendering runs in the background for a few minutes per video while you keep working, and the browser downloads the zip when it finishes. A video whose sightings have not changed reuses its last render. Under VICARIUS the same Export also writes the package folder to `spongeGroundTruth_<YYYYMMDD>/` in the run's `exports/` folder (or the `export_root` of the run's settings.json) and records the export in the run's `project.json`; the rendered videos and the zip stay in the work folder's cache.
+
+## Add a genus or species
+
+Type the name in the wheel or the filter box. When nothing matches, press Enter, or click **Add** in the filter box, then confirm. A name with a hyphen or a period goes in the filter box, because the wheel does not take those keys. The name joins the list as Phase 3 with a code such as CINA, and stays in `custom_species.csv` in the data folder (the run folder, under VICARIUS). Delete its row there to remove it.
+
+## Species names
+
+`config/species.csv` holds current names. When a name changes, keep the code and add
+the earlier name to `config/species_name_changes.csv`: a search for the old name still
+finds the species, and the guide shows a notice. Update `data/guide/guide.json` at the
+same time.
+
+## Where things go in the standalone data folder
+
+- `data/observations.csv`: one row per sighting or Review point. The first nine
+  columns are the January columns in the same order (Site, Transect, Sponge
+  Type, Timestamp, Notes, ID, FileName, FrameFileName, AbbreviatedNote),
+  followed by SpeciesCode, TimestampSeconds, Quadrant, PointX, PointY, BoxX,
+  BoxY, BoxW, BoxH, CropFileName, S3Key, Annotator, LoggedAt, and LabelStatus
+  (`labeled` or `unlabeled`). Points and boxes are fractions of frame width and
+  height. A file with the older 22-column header still loads, with every row
+  read as labeled, and the next write adds the LabelStatus column.
+- `data/frames/` and `data/crops/`: `ID###_CODE_QUADRANT_SITE_TRANSECT.jpg`
+  and the same stem as `.png`. A Review point has `LATER` in place of the code.
+- `data/videos_screened.csv`: which videos were opened, which are finished,
+  and the pinned species at the time. A finished video with no rows for a
+  pinned species counts as a true absence.
+- `data/tracks/`: one `ID###.json` per sighting with a track: its points
+  `[t, x, y, score]` (t in video seconds, x and y as fractions of the frame,
+  score from 0 to 1), the box size of a box sighting, and the sighting's video
+  key and time.
+- `data/watched.json`: the watched stretches of each video, in seconds. Export
+  leaves this file out.
+- `data/settings.json`: annotator initials and pinned species.
+- `cache/`: video chunks (capped at 60 GB, oldest removed first), converted
+  files, and the bucket listing.
+- Export downloads `spongeGroundTruth_with_videos_<date>.zip` through the browser, or
+  `spongeGroundTruth_with_videos_<site>_<date>.zip` for part of the videos, with
+  `observations.csv`, `videos_screened.csv`, `tracks.csv` (one row per track
+  point of each labeled sighting: ID, SpeciesCode, TimeSeconds, X, Y, the box
+  centered on X and Y for a box sighting, and Score), every referenced image,
+  and a README with counts and column definitions. It leaves Review points out, and its README states how many it
+  left out.
+
 ## Resume from cold
 
 Everything below assumes the lab server and the clone at `/mnt/rip/vicarius_drive/vicarius/modules/sponge_screener/github_repo`.
@@ -166,7 +240,7 @@ Everything below assumes the lab server and the clone at `/mnt/rip/vicarius_driv
 3. Tracking (optional): `/usr/bin/python3 -m venv .venv-track` then `.venv-track/bin/pip install -r requirements-track.txt` (OpenCV contrib build and numpy). On a Python without ensurepip, make it with `--without-pip` and install with another pip: `<other python> -m pip --python .venv-track/bin/python install -r requirements-track.txt`.
 4. Test environment: `/usr/bin/python3 -m venv env` and `env/bin/pip install -r requirements.txt` (pytest and PyYAML), or the `--without-pip` route above with `env/bin/python`.
 5. Run: open a run from the VICARIUS desktop, or `scripts/launch_sponge_screener.sh 5098`.
-6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.3.0", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
+6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.4.0", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
 
 Run folder layout:
 
@@ -174,6 +248,8 @@ Run folder layout:
 inprocess/run_<YY-MM-DD>_<INITIALS>/
   project.json            minted by VICARIUS; steps 1 and 2 and export rows filled by the screener
   settings.json           annotator, pins, export_root (exports)
+  watched.json            the watched stretches of each video
+  custom_species.csv      genera and species added in the wheel (only when one was added)
   observations.csv        one row per sighting or Later point
   videos_screened.csv     one row per opened video
   frames/  crops/         ID###_CODE_QUADRANT_SITE_TRANSECT.jpg and .png
@@ -184,21 +260,25 @@ inprocess/run_<YY-MM-DD>_<INITIALS>/
 
 ## On a Mac (standalone)
 
-Sponge Screener was first built as a Mac tool, and it still runs that way.
+Sponge Screener was first built as a Mac tool, and it still runs that way: started standalone, the page and the Dock app call it Sponge Lab by VICAR.
 
 - Requirements: macOS with Python 3.9 or newer (the system Python works; no packages), Google Chrome, and FFmpeg with ffprobe (`brew install ffmpeg`). Node 20.10 or newer is needed for the node and end-to-end tests only.
 - Run `python3 screener.py`. The server binds to 127.0.0.1:8770 and opens Chrome; data goes to `data/` and the cache to `cache/` in the project folder.
-- [tools/install_dock_app.sh](tools/install_dock_app.sh) builds "Sponge Screener.app" in `~/Applications` and puts it in the Dock; the app starts the server on port 8770, restarts it when the code changed, and opens Chrome. Run it again after moving the project folder.
+- [tools/install_dock_app.sh](tools/install_dock_app.sh) builds "Sponge Lab.app" in `~/Applications` and puts it in the Dock; the app starts the server on port 8770, restarts it when the code or module.yaml changed, and opens Chrome. Run it again after moving the project folder. The app asks launchd to run the server as the service `edu.uvi.vicar.sponge-screener.server`, because macOS stops any process an app leaves behind when the app exits. The service starts only when you click the app and keeps running after Chrome closes. Stop it with:
+
+  ```bash
+  launchctl kill SIGTERM gui/$(id -u)/edu.uvi.vicar.sponge-screener.server
+  ```
 - Tracking: `/opt/homebrew/bin/python3 -m venv .venv-track` and `.venv-track/bin/pip install opencv-contrib-python-headless numpy` (built with OpenCV 5.0.0 and numpy 2.5.4).
 - The species guide photos come from the private benthic-species-viewer repository: `python3 tools/fetch_guide_images.py` (needs `gh auth login`) writes `data/guide/`, and [tools/add_guide_descriptions.py](tools/add_guide_descriptions.py) adds the ID guide text. The photos are for internal use and stay out of git. Under VICARIUS the screener reads the same `data/guide/` folder in the clone for every run.
-- Set `export_root` in `data/settings.json` to write packages straight into a synced Drive folder; the default is `exports/` in the project folder (or `SCREENER_EXPORT_ROOT`). A relative `export_root` is read from the data folder, under VICARIUS and standalone alike.
+- Standalone, Export downloads one zip through the browser. Under VICARIUS, set `export_root` in the run's settings.json to write the package folder into another folder, such as a synced Drive folder; a relative `export_root` is read from the run folder.
 - The lock probe finds no VICARIUS lock registry on a laptop, prints one line saying it treats the screener as unlocked, and goes on.
 
 ## Tests
 
 ```bash
 env/bin/python -m pytest tests -q -m "not live and not e2e"
-node --test tests/test_geometry.mjs tests/test_track_math.mjs tests/test_scrub.mjs tests/test_wheel.mjs tests/test_vicarius_run.mjs
+node --test tests/test_geometry.mjs tests/test_track_math.mjs tests/test_scrub.mjs tests/test_wheel.mjs tests/test_vicarius_run.mjs tests/test_panes.mjs tests/test_coverage.mjs tests/test_export_picker.mjs
 /usr/bin/python3 tests/test_house_rules.py
 env/bin/python -m pytest tests -q -m e2e      # headless Chrome against a fake bucket; needs Node 22 or newer
 env/bin/python -m pytest tests -q -m live     # read-only checks against the real bucket, by hand only

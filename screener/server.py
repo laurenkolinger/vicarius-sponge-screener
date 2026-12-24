@@ -1,4 +1,4 @@
-"""The HTTP server of Sponge Screener: routes, request rules, and the app behind them.
+"""The HTTP server of Sponge Lab: routes, request rules, and the app behind them.
 
 ScreenerApp wires the data layer, the catalog, the relay, the converter, and
 the tracker together and offers one method per route. The data layer lives in
@@ -18,36 +18,65 @@ import csv
 import json
 import os
 import re
+import shutil
 import socket
 import sys
 import threading
 import time
 import traceback
 import urllib.parse
+import zipfile
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from screener import codeinfo, config, lock_status, lockgate
 from screener.config import KEY_PREFIX, MAX_BODY_BYTES, PLAYABLE_EXTENSIONS, TALLY_TARGET, TRACK_PYTHON, TRACK_WORKER, VERSION
 from screener.convert import Converter, ConvertError, ConvertStatus
+from screener.custom_species import add_to_guide, clean_name, new_code
+from screener.exemplars import choose_exemplar, load_exemplars
 from screener.export import ExportError, export_package
-from screener.keys import extension_of, quote_key
+from screener.video_export import VideoExporter
+from screener.keys import extension_of, quote_key, validate_key
 from screener.names import load_site_names
 from screener.relay import ChunkRelay, ObjectNotFound, RangeNotSatisfiable, RelayError, parse_range_header
 from screener.runs import PROJECT_FILE, NoRun, RunFolders, UnknownRun
 from screener.s3catalog import CatalogError, S3Catalog
-from screener.species import Species, load_species
+from screener.species import Species, load_name_changes, load_species
+from screener.coverage import REFERENCE_FILE, load_reference_counts, validate_duration, validate_ranges
 from screener.store import ID_PATTERN, ObservationStore, StoreError, UnknownObservation
 from screener.tracking import Tracker
 from screener.workspace import EXPORTS_FOLDER, SETTINGS_FILE, Workspace
 
 # Files inside the config, data, and cache folders.
 SPECIES_FILE = "species.csv"
+EXPORT_FOLDER = "exports"
+EXPORT_BUILD_FOLDER = "building"
+EXPORT_DOWNLOAD_ROUTE = "/api/export/download"
+EXPORT_ARCHIVE_SUFFIX = ".zip"
+EXPORT_ARCHIVE_TYPE = "application/zip"
+# Images are already compressed, so zipping them again only costs time.
+EXPORT_STORED_SUFFIXES = (".jpg", ".jpeg", ".png", ".mp4")
+VIDEO_EXPORT_FOLDER = "video_exports"
+# How long a video export waits for sightings that have no track yet.
+VIDEO_EXPORT_TRACK_WAIT_SECONDS = 600.0
+VIDEO_EXPORT_TRACK_POLL_SECONDS = 3.0
+VIDEO_EXPORT_ROUTE = "/api/export/videos"
+VIDEO_DOWNLOAD_ROUTE = "/api/export/videos/download"
+ANNOTATE_WORKER = Path(__file__).resolve().parent / "annotate_worker.py"
+NAME_CHANGES_FILE = "species_name_changes.csv"
 SITES_FILE = "sites.csv"
+# The ID guide parts that hold the target species.
+TARGET_PARTS = ("1", "2")
+# Video exports of VICARIUS runs, one folder per run, apart from the standalone one.
+RUN_VIDEO_EXPORT_FOLDER = "video_exports_runs"
 CATALOG_FILE = "catalog.json"
 INDEX_FILE = "index.html"
+# The page names the app in its title and its header. Started standalone it is
+# Sponge Lab; under VICARIUS it carries the module's display name from module.yaml.
+STANDALONE_NAME = "Sponge Lab by VICAR"
+VICARIUS_NAME = "Sponge Screener"
 
 # Route prefixes.
 STATIC_ROUTE = "/static/"
@@ -342,7 +371,9 @@ class ScreenerApp:
         self._track_python = Path(track_python)
         self._track_worker = Path(track_worker)
         self._species: List[Species] = load_species(Path(config_dir) / SPECIES_FILE)
+        self._name_changes = load_name_changes(Path(config_dir) / NAME_CHANGES_FILE)
         self._site_names = load_site_names(Path(config_dir) / SITES_FILE)
+        self._export_dir = self.cache_dir / EXPORT_FOLDER
         self._workspaces: Dict[str, Workspace] = {}
         self._workspaces_lock = threading.Lock()
         self._standalone: Optional[Workspace] = None
@@ -405,7 +436,46 @@ class ScreenerApp:
         def make_tracker(store: ObservationStore) -> Tracker:
             return Tracker(self._track_python, self._track_worker, source_for=self._track_source, save_track=store.tracks.save)
 
-        return Workspace(data_dir, self._species, self._site_names, make_tracker, export_root, name, project_file)
+        return Workspace(
+            data_dir, self._species, self._site_names, make_tracker, export_root, name, project_file, self._make_video_export
+        )
+
+    def _make_video_export(self, workspace: Workspace) -> VideoExporter:
+        """Build the video export job of one workspace.
+
+        The standalone job keeps its renders and zip in ``<cache>/video_exports``;
+        a VICARIUS run's job keeps them in ``<cache>/video_exports_runs/<run>``,
+        and its package is also written to the run's export folder and logged
+        in the run's project.json, as Export does for a run.
+
+        Args:
+            workspace: The workspace whose sightings the job draws.
+
+        Returns:
+            The job, idle until started.
+        """
+        folder = self.cache_dir / VIDEO_EXPORT_FOLDER
+        if workspace.name is not None:
+            folder = self.cache_dir / RUN_VIDEO_EXPORT_FOLDER / workspace.name
+
+        def build_package(target: Path, keys: Optional[List[str]]) -> Path:
+            if workspace.name is not None:
+                self._write_run_package(workspace, keys)
+            return export_package(workspace.store, target, date.today(), keys).path
+
+        return VideoExporter(
+            folder,
+            self._track_python,
+            ANNOTATE_WORKER,
+            lambda keys: self._video_marks(keys, workspace),
+            build_package,
+            _zip_package,
+        )
+
+    @property
+    def guide_home(self) -> Path:
+        """The folder that holds the guide folder and guide_exemplars.json: the data folder standalone."""
+        return self.guide_dir.parent
 
     def close(self) -> None:
         """Stop every workspace's tracker, then the converter and the relay. A second call does nothing.
@@ -514,17 +584,92 @@ class ScreenerApp:
         """The standalone workspace's tracker. Raises NoRun in VICARIUS mode without one."""
         return self.workspace(None).tracker
 
+    @property
+    def watch(self) -> Any:
+        """The standalone workspace's watched stretches. Raises NoRun in VICARIUS mode without one."""
+        return self.workspace(None).watch
+
+    @property
+    def video_export(self) -> VideoExporter:
+        """The standalone workspace's video export job. Raises NoRun in VICARIUS mode without one."""
+        return self._video_export_of(None)
+
+    def _video_export_of(self, workspace: Optional[Workspace]) -> VideoExporter:
+        """Return the video export job of a workspace; None means the standalone one."""
+        exporter = self._pick(workspace).video_export
+        if exporter is None:
+            raise ValueError("videos: this data folder has no video export job")
+        return exporter
+
     # ----- settings -----
 
     def species_payload(self, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
         """Lay out the species list, the pins, the annotator, and the tally target for the page."""
-        current = self._pick(workspace).settings()
+        chosen = self._pick(workspace)
+        current = chosen.settings()
+        exemplars = load_exemplars(self.guide_home)
         return {
-            "species": [{"code": item.code, "name": item.name, "part": item.part} for item in self._species],
+            "species": [
+                {
+                    "code": item.code,
+                    "name": item.name,
+                    "part": item.part,
+                    "name_changes": self._name_changes.get(item.code, []),
+                    "exemplar": exemplars.get(item.code),
+                }
+                for item in chosen.species
+            ],
             "pins": current.pins,
             "annotator": current.annotator,
             "tally_target": TALLY_TARGET,
         }
+
+    def add_species(self, fields: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """Add a genus or species to the list, or find it when it is already there.
+
+        The species joins the data folder's custom_species.csv (a VICARIUS
+        run's own list) and gets an entry in the guide.
+
+        Args:
+            fields: A JSON object with ``name``.
+            workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            The species payload plus ``code``, the code of the named species.
+
+        Raises:
+            ValueError: Starting with ``name`` for a name that cannot be used.
+            OSError: When the list or the guide cannot be written.
+        """
+        if not isinstance(fields, Mapping):
+            raise ValueError(f"body: expected a JSON object, got {type(fields).__name__}")
+        name = clean_name(fields.get("name"))
+        chosen = self._pick(workspace)
+        known = chosen.find_or_add_species(
+            name,
+            lambda taken: Species(code=new_code(name, taken), name=name, part="", default_pin=""),
+            lambda added: add_to_guide(self.guide_home, added),
+        )
+        return {**self.species_payload(chosen), "code": known.code}
+
+    def choose_exemplar(self, code: Any, file_name: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """Save the photo that stands for a species in the compare view.
+
+        Args:
+            code: The species code.
+            file_name: A photo the guide lists for that species.
+            workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            The species payload after the change.
+
+        Raises:
+            ValueError: Starting with ``file:`` when the guide does not list that photo.
+            OSError: When guide_exemplars.json cannot be written.
+        """
+        chosen = self._pick(workspace)
+        choose_exemplar(self.guide_home, code, file_name)
+        return self.species_payload(chosen)
 
     def update_settings(self, fields: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
         """Change the annotator or the pins and save settings.json.
@@ -582,6 +727,7 @@ class ScreenerApp:
                     "status": known["status"],
                     "sightings": known["sightings"],
                     "unlabeled": known["unlabeled"],
+                    "watched_percent": chosen.watch.summary(entry.key)["percent"],
                     "converted": self.converter.status(entry.key).state,
                 }
             )
@@ -688,10 +834,12 @@ class ScreenerApp:
         species = fields["species"]
         if species is not None and not isinstance(species, str):
             raise ValueError(f"species: expected a species code or null, got {type(species).__name__}")
+        chosen = self._pick(workspace)
         try:
-            row = self._pick(workspace).store.set_label(obs_id, species)
+            row = chosen.store.set_label(obs_id, species)
         except ValueError as error:
             raise ValueError(_rename_field(str(error))) from error
+        self._finish_if_complete(row["S3Key"], chosen)
         return {"row": dict(row), "reopened": row.reopened}
 
     def delete_observation(self, obs_id: str, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
@@ -800,6 +948,98 @@ class ScreenerApp:
         chosen = self._pick(workspace)
         return {"video": chosen.store.mark_done(key, done, chosen.annotator(), chosen.pinned_codes())}
 
+    # ----- coverage -----
+
+    def report_watched(self, key: Any, ranges: Any, duration: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """Add watched stretches to a video and return how much of it was watched.
+
+        Args:
+            key: The video's key.
+            ranges: A list of ``[start, end]`` pairs in seconds. An empty list only reads.
+            duration: The video's length in seconds, or None when it is not known yet.
+            workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            ``{"watched": <the summary from coverage.summarize>}``.
+
+        Raises:
+            InvalidKey: When the key breaks the key rules.
+            ValueError: Starting with ``ranges`` or ``duration`` for a bad value.
+            StoreError: When watched.json cannot be read or written.
+        """
+        chosen = self._pick(workspace)
+        valid_key = validate_key(key)
+        summary = chosen.watch.report(valid_key, validate_ranges(ranges), validate_duration(duration))
+        self._finish_if_complete(valid_key, chosen)
+        return {"watched": summary}
+
+    def _finish_if_complete(self, key: str, workspace: Workspace) -> None:
+        """Mark a video done once every second was watched and nothing is left to review.
+
+        A data folder whose settings hold no initials waits: the video is
+        marked done on the next report after somebody types them, so no done
+        video is ever signed with a default.
+
+        Args:
+            key: The validated video key.
+            workspace: The workspace the video belongs to.
+
+        Raises:
+            StoreError: When a data file cannot be read or written.
+        """
+        known = workspace.store.video_status().get(key)
+        if not known or known["status"] == "done" or known["unlabeled"] or not workspace.settings().annotator:
+            return
+        if workspace.watch.summary(key)["percent"] == 100:
+            self.finish_video(key, True, workspace)
+
+    def coverage_payload(self, prefix: str, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """Lay out the target species of every video in a folder.
+
+        Args:
+            prefix: The folder to list.
+            workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            ``species`` (the species in ID guide Parts 1 and 2), ``has_reference``, and
+            ``videos``, each with its key, name, status, unlabeled count, ``watched``
+            summary, ``counts`` (labeled sightings per code), and ``reference``
+            (January sightings per code, or null without a reference file).
+
+        Raises:
+            InvalidKey: When the prefix breaks the key rules.
+            CatalogError: When the bucket cannot be listed and no listing is saved.
+            StoreError: When a data file cannot be parsed.
+        """
+        chosen = self._pick(workspace)
+        page = self.catalog_page(prefix, False, chosen)
+        species = chosen.species
+        targets = sorted((item for item in species if item.part in TARGET_PARTS), key=lambda item: item.part)
+        codes = [item.code for item in targets]
+        reference = load_reference_counts(chosen.data_dir / REFERENCE_FILE, species)
+        rows = chosen.store.rows(status="labeled")
+        videos = []
+        for video in page["videos"]:
+            sightings = [row["SpeciesCode"] for row in rows if row["S3Key"] == video["key"]]
+            earlier = None if reference is None else reference.get(video["name"].casefold(), {})
+            videos.append(
+                {
+                    "key": video["key"],
+                    "name": video["name"],
+                    "status": video["status"],
+                    "unlabeled": video["unlabeled"],
+                    "watched": chosen.watch.summary(video["key"]),
+                    "counts": {code: sightings.count(code) for code in codes},
+                    "reference": None if earlier is None else {code: earlier.get(code, 0) for code in codes},
+                }
+            )
+        return {
+            "prefix": page["prefix"],
+            "species": [{"code": item.code, "name": item.name, "part": item.part} for item in targets],
+            "has_reference": reference is not None,
+            "videos": videos,
+        }
+
     # ----- conversion and prefetch -----
 
     def start_conversion(self, key: Any) -> Dict[str, Any]:
@@ -842,37 +1082,253 @@ class ScreenerApp:
     # ----- export -----
 
     def export(self, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
-        """Write the dated export package into the export folder from the settings, and log it in the run.
+        """Write the dated export package: a zip for the browser standalone, a folder in the run under VICARIUS.
 
-        A relative export folder is read from the data folder. A VICARIUS
-        run's export folder is ``exports``, so ``<run folder>/exports``, unless
-        its settings.json names another; that default folder is created when
-        missing. The run's project.json then shows the export step done.
+        Standalone, the package is built in the cache and packed into one zip,
+        which takes its place only when it is whole, so a failed export leaves
+        the previous one and a download never sees a partial file. Only the
+        newest stays.
+
+        For a VICARIUS run, the package folder is written to the run's export
+        folder (``<run folder>/exports`` unless its settings.json names
+        another; that default folder is created when missing), and the run's
+        project.json shows the export step done.
 
         Args:
             workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            Standalone ``{"url": <download address>, "name": <zip file name>,
+            "observations": <rows exported>, "unlabeled_left_out": <review
+            points the package leaves out>}``; for a run ``{"path": <package
+            folder>, "observations", "unlabeled_left_out"}``.
+
+        Raises:
+            ExportError: When the store has no labeled sighting, an image is missing, the
+                run's export folder is missing, or a file cannot be written.
+        """
+        chosen = self._pick(workspace)
+        if chosen.name is not None:
+            return self._write_run_package(chosen, None)
+        with chosen.export_lock:
+            building = self._export_dir / EXPORT_BUILD_FOLDER
+            try:
+                shutil.rmtree(building, ignore_errors=True)
+                building.mkdir(parents=True)
+                result = export_package(chosen.store, building, date.today())
+                observations = _count_csv_rows(result.path / chosen.store.observations_path.name)
+                built = _zip_package(result.path)
+                archive = self._export_dir / built.name
+                os.replace(built, archive)
+                for older in self._export_dir.glob(f"*{EXPORT_ARCHIVE_SUFFIX}"):
+                    if older != archive:
+                        older.unlink()
+            except OSError as error:
+                raise ExportError(f"export: the export folder cannot be written: {error}") from error
+            finally:
+                shutil.rmtree(building, ignore_errors=True)
+        return {
+            "url": EXPORT_DOWNLOAD_ROUTE,
+            "name": archive.name,
+            "observations": observations,
+            "unlabeled_left_out": result.unlabeled_left_out,
+        }
+
+    def _write_run_package(self, workspace: Workspace, keys: Optional[List[str]]) -> Dict[str, Any]:
+        """Write a VICARIUS run's package folder into its export folder and log the export in project.json.
+
+        Args:
+            workspace: A run's workspace.
+            keys: The videos to export, by S3 key, or None for every video.
 
         Returns:
             ``{"path": <package folder>, "observations": <rows exported>,
             "unlabeled_left_out": <Later points the package leaves out>}``.
 
         Raises:
-            ExportError: When the export folder is missing, the store has no
-                labeled sighting, an image is missing, or a file cannot be written.
+            ExportError: When the export folder is missing or cannot be created,
+                or export_package refuses.
+        """
+        export_root = Path(workspace.settings().export_root)
+        if not export_root.is_absolute():
+            export_root = workspace.data_dir / export_root
+        with workspace.export_lock:
+            if export_root == workspace.data_dir / EXPORTS_FOLDER:
+                try:
+                    export_root.mkdir(exist_ok=True)
+                except OSError as error:
+                    raise ExportError(f"export_root: could not create {export_root}: {error}") from error
+            result = export_package(workspace.store, export_root, date.today(), keys)
+            rows = _count_csv_rows(result.path / workspace.store.observations_path.name)
+            workspace.note_export(result.path.name, rows)
+        return {"path": str(result.path), "observations": rows, "unlabeled_left_out": result.unlabeled_left_out}
+
+    def export_choices(self, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """List the videos an export can hold: those with sightings, by site and transect.
+
+        Args:
+            workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            ``{"videos": [{"key", "name", "site", "transect", "sightings", "review"}]}``,
+            where ``sightings`` counts the labeled rows and ``review`` the Review points.
+        """
+        videos: Dict[str, Dict[str, Any]] = {}
+        for row in self._pick(workspace).store.rows():
+            video = videos.setdefault(
+                row["S3Key"],
+                {"key": row["S3Key"], "name": row["FileName"], "site": row["Site"], "transect": row["Transect"], "sightings": 0, "review": 0},
+            )
+            video["sightings" if row["SpeciesCode"] else "review"] += 1
+        return {"videos": sorted(videos.values(), key=lambda item: (item["site"], item["transect"], item["name"]))}
+
+    def start_video_export(self, keys: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """Start the export of the chosen videos.
+
+        Args:
+            keys: The S3 keys from the request, or None for every video.
+            workspace: The workspace the request named; None for the standalone one.
+
+        Returns:
+            The job's state.
+
+        Raises:
+            HttpError: 400 when keys is not a list of videos with sightings.
+            ValueError: Starting with ``videos:`` when the Python with OpenCV is missing.
         """
         chosen = self._pick(workspace)
-        export_root = Path(chosen.settings().export_root)
-        if not export_root.is_absolute():
-            export_root = chosen.data_dir / export_root
-        if chosen.name is not None and export_root == chosen.data_dir / EXPORTS_FOLDER:
-            try:
-                export_root.mkdir(exist_ok=True)
-            except OSError as error:
-                raise ExportError(f"export_root: could not create {export_root}: {error}") from error
-        result = export_package(chosen.store, export_root, date.today())
-        rows = _count_csv_rows(result.path / chosen.store.observations_path.name)
-        chosen.note_export(result.path.name, rows)
-        return {"path": str(result.path), "observations": rows, "unlabeled_left_out": result.unlabeled_left_out}
+        exporter = self._video_export_of(chosen)
+        if keys is None:
+            return exporter.start()
+        offered = self.export_choices(chosen)["videos"]
+        known = {video["key"] for video in offered}
+        if not isinstance(keys, list) or not keys:
+            raise HttpError(HTTP_BAD_REQUEST, "keys: expected a list with at least one video")
+        unknown = [key for key in keys if not isinstance(key, str) or key not in known]
+        if unknown:
+            raise HttpError(HTTP_BAD_REQUEST, f"keys: no sightings for {unknown[0]!r}")
+        return exporter.start(keys, _export_label(offered, set(keys)))
+
+    def video_export_status(self, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
+        """Report how far a workspace's video export has come."""
+        return self._video_export_of(workspace).status()
+
+    def video_export_archive(self, workspace: Optional[Workspace] = None) -> Optional[Path]:
+        """Return a workspace's finished video export zip, or None when there is none."""
+        return self._video_export_of(workspace).archive()
+
+    def _finish_tracks(self, rows: List[Dict[str, str]], workspace: Optional[Workspace] = None) -> None:
+        """Queue the sightings with no track yet, and wait a limited time for them.
+
+        A sighting that still has no track afterward shows only near its clicked moment.
+
+        Args:
+            rows: The sightings.
+            workspace: The workspace they belong to; None for the standalone one.
+        """
+        deadline = time.monotonic() + VIDEO_EXPORT_TRACK_WAIT_SECONDS
+        keys = sorted({row["S3Key"] for row in rows})
+        while time.monotonic() < deadline:
+            if not any(self.tracks_payload(key, workspace)["pending"] for key in keys):
+                return
+            time.sleep(VIDEO_EXPORT_TRACK_POLL_SECONDS)
+
+    def _video_marks(self, keys: Optional[List[str]] = None, workspace: Optional[Workspace] = None) -> List[Dict[str, Any]]:
+        """List the videos with sightings, and what to draw on each.
+
+        Args:
+            keys: The videos to list, by S3 key, or None for every video.
+            workspace: The workspace to read; None for the standalone one.
+
+        Returns:
+            One ``{"name", "source", "marks"}`` per video, where each mark holds its
+            ``label`` (such as ID031 ACAU), ``tier``, ``time``, ``point``, and ``points``.
+        """
+        chosen = self._pick(workspace)
+        rows = [row for row in chosen.store.rows() if keys is None or row["S3Key"] in keys]
+        self._finish_tracks(rows, chosen)
+        tracks = chosen.store.tracks.for_ids([row["ID"] for row in rows])
+        parts = {item.code: item.part for item in chosen.species}
+        tiers = {"1": "original", "2": "added"}
+        videos: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            code = row["SpeciesCode"]
+            video = videos.setdefault(
+                row["S3Key"],
+                {
+                    "name": row["FileName"],
+                    "source": self._track_source(row["S3Key"]),
+                    "converted": self.converter.converted_path(row["S3Key"]) is not None,
+                    "marks": [],
+                },
+            )
+            video["marks"].append(
+                {
+                    "label": f"{row['ID']} {code or 'Review'}",
+                    "tier": tiers.get(parts.get(code, ""), "other") if code else "review",
+                    "time": float(row["TimestampSeconds"]),
+                    "point": {"x": float(row["PointX"]), "y": float(row["PointY"])},
+                    "points": tracks.get(row["ID"], {}).get("points", []),
+                }
+            )
+        return list(videos.values())
+
+    def export_archive(self, workspace: Optional[Workspace] = None) -> Path:
+        """Return the newest standalone export zip.
+
+        Args:
+            workspace: The workspace the request named; None for the standalone one.
+
+        Raises:
+            HttpError: 404 when no export has been made since the app last cleared them,
+                and for a VICARIUS run, whose Export writes a folder in the run instead of a zip.
+        """
+        if self._pick(workspace).name is not None:
+            raise HttpError(HTTP_NOT_FOUND, "export: a VICARIUS run's export is a folder in the run's exports folder, not a download.")
+        archives = sorted(self._export_dir.glob(f"*{EXPORT_ARCHIVE_SUFFIX}"), key=lambda item: item.stat().st_mtime)
+        if not archives:
+            raise HttpError(HTTP_NOT_FOUND, "export: no export is ready. Click Export first.")
+        return archives[-1]
+
+
+def _export_label(offered: List[Dict[str, Any]], chosen: Set[str]) -> str:
+    """Name a part-way export for its zip.
+
+    Args:
+        offered: The videos on offer, from ``export_choices``.
+        chosen: The keys chosen.
+
+    Returns:
+        The sites joined with underscores when each is whole, such as Buck_Island, and
+        ``selected`` when any site is only partly chosen.
+    """
+    sites = sorted({video["site"] for video in offered if video["key"] in chosen})
+    if any(video["key"] not in chosen for video in offered if video["site"] in sites):
+        return "selected"
+    return "_".join(re.sub(r"[^A-Za-z0-9]+", "_", site).strip("_") for site in sites) or "selected"
+
+
+def _zip_package(folder: Path) -> Path:
+    """Pack a package folder into one zip beside it.
+
+    Args:
+        folder: The package folder.
+
+    Returns:
+        The zip, named after the folder, with the folder at its top level.
+
+    Raises:
+        ExportError: When the zip cannot be written.
+    """
+    archive = folder.with_name(folder.name + EXPORT_ARCHIVE_SUFFIX)
+    try:
+        with zipfile.ZipFile(archive, "w", allowZip64=True) as output:
+            for path in sorted(item for item in folder.rglob("*") if item.is_file()):
+                method = zipfile.ZIP_STORED if path.suffix.lower() in EXPORT_STORED_SUFFIXES else zipfile.ZIP_DEFLATED
+                output.write(path, Path(folder.name) / path.relative_to(folder), compress_type=method)
+    except OSError as error:
+        raise ExportError(f"zip: {archive.name} could not be written: {error}") from error
+    return archive
 
 
 class _ScreenerServer(ThreadingHTTPServer):
@@ -913,7 +1369,7 @@ class _Handler(BaseHTTPRequestHandler):
     """
 
     protocol_version = "HTTP/1.1"
-    server_version = f"SpongeScreener/{VERSION}"
+    server_version = f"SpongeLab/{VERSION}"
     timeout = SOCKET_TIMEOUT_SECONDS
 
     _status = 0
@@ -921,21 +1377,29 @@ class _Handler(BaseHTTPRequestHandler):
     _body_consumed = False
     _sent_bytes: Optional[int] = None
     _note = ""
+    _download_name: Optional[str] = None
 
     EXACT_ROUTES: Dict[str, Dict[str, str]] = {
         "/": {"GET": "_get_index"},
         "/api/health": {"GET": "_get_health"},
         "/api/catalog": {"GET": "_get_catalog"},
-        "/api/species": {"GET": "_get_species"},
+        "/api/species": {"GET": "_get_species", "POST": "_post_species"},
+        "/api/guide/exemplar": {"POST": "_post_exemplar"},
         "/api/settings": {"POST": "_post_settings"},
         "/api/observations": {"GET": "_get_observations", "POST": "_post_observation"},
         "/api/tally": {"GET": "_get_tally"},
+        "/api/coverage": {"GET": "_get_coverage"},
+        "/api/videos/watched": {"POST": "_post_watched"},
         "/api/tracks": {"GET": "_get_tracks"},
         "/api/videos/open": {"POST": "_post_open"},
         "/api/videos/done": {"POST": "_post_done"},
         "/api/convert": {"GET": "_get_convert", "POST": "_post_convert"},
         "/api/prefetch": {"GET": "_get_prefetch", "POST": "_post_prefetch"},
         "/api/export": {"POST": "_post_export"},
+        "/api/export/choices": {"GET": "_get_export_choices"},
+        EXPORT_DOWNLOAD_ROUTE: {"GET": "_get_export_download"},
+        VIDEO_EXPORT_ROUTE: {"GET": "_get_video_export", "POST": "_post_video_export"},
+        VIDEO_DOWNLOAD_ROUTE: {"GET": "_get_video_download"},
         PROJECT_OPEN_ROUTE: {"POST": "_post_project_open"},
         "/video": {"GET": "_get_video"},
     }
@@ -1356,6 +1820,8 @@ class _Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
         if cache_control is not None:
             self.send_header("Cache-Control", cache_control)
+        if self._download_name:
+            self.send_header("Content-Disposition", f'attachment; filename="{self._download_name}"')
         self.end_headers()
 
     def _parse_range(self, range_header: Optional[str], size: int) -> Tuple[int, int]:
@@ -1438,9 +1904,25 @@ class _Handler(BaseHTTPRequestHandler):
     # ----- routes -----
 
     def _get_index(self, rest: str, query: Dict[str, List[str]]) -> None:
-        """Serve the page."""
-        static_dir = self.server.app.static_dir
-        self._send_file(self._safe_path(static_dir, INDEX_FILE), CONTENT_TYPES["html"], None, False, NO_CACHE)
+        """Serve the page, named Sponge Lab standalone and Sponge Screener under VICARIUS."""
+        app = self.server.app
+        target = self._safe_path(app.static_dir, INDEX_FILE)
+        if app.runs is None:
+            self._send_file(target, CONTENT_TYPES["html"], None, False, NO_CACHE)
+            return
+        try:
+            page = target.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as error:
+            raise HttpError(HTTP_INTERNAL_ERROR, f"page: could not read {target}: {error}") from error
+        body = page.replace(STANDALONE_NAME, VICARIUS_NAME).encode("utf-8")
+        self.send_response(HTTP_OK)
+        self.send_header("Content-Type", CONTENT_TYPES["html"])
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", NO_CACHE)
+        if self.close_connection:
+            self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _get_static(self, rest: str, query: Dict[str, List[str]]) -> None:
         """Serve one file from the static folder."""
@@ -1514,6 +1996,17 @@ class _Handler(BaseHTTPRequestHandler):
         """Answer the species list, the pins, the annotator, and the tally target."""
         self._send_json(HTTP_OK, self.server.app.species_payload(self._workspace(query)))
 
+    def _post_exemplar(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Choose the photo that stands for a species."""
+        workspace = self._workspace(query)
+        body = self._object_body()
+        self._send_json(HTTP_OK, self.server.app.choose_exemplar(self._body_field(body, "code"), self._body_field(body, "file"), workspace))
+
+    def _post_species(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Add a genus or species."""
+        workspace = self._workspace(query)
+        self._send_json(HTTP_OK, self.server.app.add_species(self._object_body(), workspace))
+
     def _post_settings(self, rest: str, query: Dict[str, List[str]]) -> None:
         """Change the annotator or the pins."""
         workspace = self._workspace(query)
@@ -1563,6 +2056,20 @@ class _Handler(BaseHTTPRequestHandler):
         body = self._object_body()
         self._send_json(HTTP_OK, self.server.app.open_video(self._body_field(body, "key"), workspace))
 
+    def _get_coverage(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Answer the target species of every video in a folder."""
+        prefix = self._required_query(query, "prefix")
+        self._send_json(HTTP_OK, self.server.app.coverage_payload(prefix, self._workspace(query)))
+
+    def _post_watched(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Add watched stretches to a video."""
+        workspace = self._workspace(query)
+        body = self._object_body()
+        key = self._body_field(body, "key")
+        ranges = self._body_field(body, "ranges")
+        duration = self._body_field(body, "duration")
+        self._send_json(HTTP_OK, self.server.app.report_watched(key, ranges, duration, workspace))
+
     def _post_done(self, rest: str, query: Dict[str, List[str]]) -> None:
         """Mark a video done or in progress."""
         workspace = self._workspace(query)
@@ -1594,6 +2101,44 @@ class _Handler(BaseHTTPRequestHandler):
         workspace = self._workspace(query)
         self._object_body()
         self._send_json(HTTP_OK, self.server.app.export(workspace))
+
+    def _get_video_export(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Answer how far the video export has come."""
+        self._send_json(HTTP_OK, self.server.app.video_export_status(self._workspace(query)))
+
+    def _post_video_export(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Start the export of the chosen videos, or of every video when the body names none."""
+        workspace = self._workspace(query)
+        body = self._object_body()
+        self._send_json(HTTP_OK, self.server.app.start_video_export(body.get("keys"), workspace))
+
+    def _get_export_choices(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """List the videos an export can hold."""
+        self._send_json(HTTP_OK, self.server.app.export_choices(self._workspace(query)))
+
+    def _get_video_download(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Send the finished video export as a download, resumable by the browser.
+
+        A download link carries no header, so it names its run in ``?run=``.
+        """
+        archive = self.server.app.video_export_archive(self._workspace(query, from_query=True))
+        if archive is None:
+            raise HttpError(HTTP_NOT_FOUND, "videos: no video export is ready.")
+        self._download_name = archive.name
+        try:
+            self._send_file(archive, EXPORT_ARCHIVE_TYPE, self.headers.get("Range"), True, NO_CACHE)
+        finally:
+            self._download_name = None
+
+    def _get_export_download(self, rest: str, query: Dict[str, List[str]]) -> None:
+        """Send the newest export zip as a download, resumable by the browser."""
+        archive = self.server.app.export_archive(self._workspace(query, from_query=True))
+        # One connection carries many requests, so the name applies to this answer alone.
+        self._download_name = archive.name
+        try:
+            self._send_file(archive, EXPORT_ARCHIVE_TYPE, self.headers.get("Range"), True, NO_CACHE)
+        finally:
+            self._download_name = None
 
     def _get_video(self, rest: str, query: Dict[str, List[str]]) -> None:
         """Stream a video from the relay, or a converted copy from disk."""

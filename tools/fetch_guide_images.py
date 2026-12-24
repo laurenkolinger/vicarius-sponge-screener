@@ -25,6 +25,7 @@ PROJECT = Path(__file__).resolve().parent.parent
 SPECIES_CSV = PROJECT / "config" / "species.csv"
 GUIDE_DIR = PROJECT / "data" / "guide"
 GUIDE_JSON = GUIDE_DIR / "guide.json"
+CUSTOM_CSV = PROJECT / "data" / "custom_species.csv"
 
 # Names in the viewer that differ from the names in the ID guide. Every listed name
 # that the viewer holds contributes its photos, so a species split into morphotypes
@@ -92,9 +93,11 @@ def find_entry(name: str, by_name: dict) -> dict:
     """
     matches = []
     for candidate in NAME_ALIASES.get(name, [name]):
-        entry = by_name.get(candidate.strip().lower())
-        if entry and entry not in matches:
-            matches.append(entry)
+        wanted = candidate.strip().lower()
+        # The viewer files morphotypes and lettered forms under longer names of the same species.
+        for viewer_name, entry in by_name.items():
+            if (viewer_name == wanted or viewer_name.startswith(f"{wanted} ")) and entry not in matches:
+                matches.append(entry)
     if not matches:
         return {}
     images = list(dict.fromkeys(image for entry in matches for image in entry.get("images", [])))
@@ -109,6 +112,10 @@ def main(argv) -> int:
     """Download the photos and write guide.json. Returns a process exit code."""
     force = "--force" in argv
     species = list(csv.DictReader(SPECIES_CSV.open(newline="", encoding="utf-8")))
+    # Species and genera added in the app get photos too.
+    if CUSTOM_CSV.exists():
+        added = csv.DictReader(CUSTOM_CSV.open(newline="", encoding="utf-8-sig"))
+        species += [{"Code": row["Code"], "ScientificName": row["ScientificName"], "GuidePart": ""} for row in added]
     by_name = load_manifest()
     existing = {}
     if GUIDE_JSON.exists():

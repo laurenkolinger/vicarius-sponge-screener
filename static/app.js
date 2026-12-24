@@ -1,5 +1,5 @@
 /**
- * Sponge Screener page logic.
+ * Sponge Lab page logic.
  *
  * The page has two keyboard modes. In screening mode the keys drive the video. A
  * click or a drag on the picture pauses the video, starts a mark, and opens the
@@ -19,8 +19,10 @@
  * vicarius_run.js holds those rules and the signed-in initials rule.
  */
 
+import { exportLabel, exportRequest, groupBySite, groupState, setGroup, videoCounts } from './export_picker.js';
 import {
   CROP_SIZE,
+  PHASE_LEGEND,
   PIN_KEYS,
   QUADRANT_PHRASES,
   SPEEDS,
@@ -32,7 +34,6 @@ import {
   discardedText,
   cropRect,
   endSentence,
-  exportSummary,
   filterByName,
   filterSpecies,
   formatBytes,
@@ -59,7 +60,9 @@ import {
   sightingsCount,
   sortRowsByTime,
   splitVideoName,
-  statusLabel,
+  videoProgress,
+  abbreviatedName,
+  speciesTier,
   stepSpeed,
   stripDataUrl,
   swapPin,
@@ -76,12 +79,13 @@ import {
   placeWheel,
   rowLabel,
   seenCounts,
-  shortLabel,
   spaceAction,
   wheelScale,
 } from './wheel.js';
 import { createWheel } from './wheel_view.js';
 import { createScrubber } from './scrub.js';
+import { createPanes } from './panes.js';
+import { createWatchTracker, gapSentence, targetCell, videoLabel, watchedText } from './coverage.js';
 import { markAt, marksAt, readTrackAnswer } from './track_math.js';
 import {
   RUN_HEADER,
@@ -96,6 +100,21 @@ import {
 
 const ROOT_PREFIX = 'TCRMP_video_ondeck/';
 const MUTATION_HEADER = 'X-Screener';
+/** How often the page saves the stretches watched while a video plays. */
+const WATCH_SAVE_MS = 5000;
+/** How often the page asks how far the video export has come. */
+const VIDEO_EXPORT_POLL_MS = 3000;
+
+/** Where this browser keeps the videos left out of the export. */
+const EXPORT_UNCHECKED_STORAGE = 'export-unchecked';
+/** The compare view: the column's share of the window before any drag, the photo's height per width, and the caption. */
+const COMPARE_COLUMN_SHARE = 0.32;
+const COMPARE_PHOTO_RATIO = 0.72;
+const COMPARE_CAPTION_PX = 30;
+/** The fallback species has no look of its own, so it has no panel. */
+const UNKNOWN_CODE = 'UNKN';
+/** Below this window width a docked guide would squeeze the video, so the guide floats and starts closed. */
+const GUIDE_DOCK_MIN_WIDTH = 1100;
 const JPEG_QUALITY = 0.95;
 const FRAME_STEP_SECONDS = 1 / 30;
 const POLL_MS = 2000;
@@ -139,7 +158,6 @@ const WHEEL_MARGIN_PX = 12;
 /** A flash label stays on the picture this long after a pick, fading over the last part. */
 const FLASH_MS = 1500;
 const FLASH_FADE_MS = 400;
-const FLASH_NAME_CHARS = 12;
 const FLASH_RING = { width: 2, radius: 9 };
 /** File extensions Chrome plays directly, for a video opened from the To label list. */
 const PLAYABLE_EXTENSIONS = Object.freeze(['mp4', 'm4v', 'mov']);
@@ -149,9 +167,11 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const STORAGE = {
   position: 'screener.position.',
   prefix: 'screener.prefix',
-  grid: 'screener.grid',
+  grid: 'screener.gridShown',
   deck: 'screener.deck',
   guideDock: 'screener.guideDock',
+  panes: 'screener.panes',
+  compare: 'screener.compare',
   speed: 'screener.speed.v2',
 };
 const IDLE_TEXT = 'Pick a video from the list on the left. Then click a sponge and pick its species in the wheel.';
@@ -178,7 +198,6 @@ const state = {
   key: null,
   name: null,
   source: null,
-  videoStatus: 'new',
   pending: null,
   rows: [],
   tracks: {},
@@ -220,6 +239,16 @@ const state = {
 
 /** Timers, the live drag, and other values that are not plain page data. */
 const runtime = {
+  watch: createWatchTracker(),
+  watchSavedAt: 0,
+  watchWarned: false,
+  videoExportTimer: 0,
+  videoExportWatched: false,
+  videoExportRun: null,
+  exportTitle: '',
+  exportVideos: [],
+  exportUnchecked: new Set(),
+  guideClosedForRoom: false,
   loadToken: 0,
   annotatorSave: null,
   annotatorSaveValue: '',
@@ -281,17 +310,29 @@ const dom = {
   annotator: byId('annotator-initials'),
   runName: byId('run-name'),
   exportButton: byId('export'),
+  exportPicker: byId('export-picker'),
+  exportClose: byId('export-close'),
+  exportList: byId('export-list'),
+  exportGo: byId('export-go'),
   helpToggle: byId('help-toggle'),
   help: byId('help'),
   helpClose: byId('help-close'),
+  coverageToggle: byId('coverage-toggle'),
+  coverage: byId('coverage'),
+  coverageClose: byId('coverage-close'),
+  coverageFolder: byId('coverage-folder'),
+  coverageGrid: byId('coverage-grid'),
   guideToggle: byId('guide-toggle'),
   guide: byId('guide'),
+  guideNotice: byId('guide-notice'),
   guideClose: byId('guide-close'),
   guideDock: byId('guide-dock'),
   guideSpecies: byId('guide-species'),
   guideCount: byId('guide-count'),
   guideText: byId('guide-text'),
   guideImages: byId('guide-images'),
+  guideCompare: byId('guide-compare'),
+  comparePhases: byId('compare-phases'),
   staleBadge: byId('stale-badge'),
   breadcrumb: byId('breadcrumb'),
   search: byId('search'),
@@ -320,8 +361,6 @@ const dom = {
   speed: byId('speed'),
   grid: byId('grid'),
   deckToggle: byId('deck-toggle'),
-  done: byId('done'),
-  doneLabel: byId('done-label'),
   next: byId('next'),
   fullscreen: byId('fullscreen'),
   fullscreenIcon: byId('fullscreen-icon'),
@@ -696,27 +735,19 @@ function videoNode(video) {
 
   const format = formatLabel(Boolean(video.playable), video.converted);
   const status = video.status === 'in progress' || video.status === 'done' ? video.status : 'new';
-  const later = Number(video.unlabeled) || 0;
   const meta = el('span', { class: 'video-meta' }, [
     el('span', {
-      class: 'badge',
-      text: statusLabel(status, video.sightings),
-      title: 'New means nobody has opened the video, and in progress means it was opened, with the number counting its sightings. Done means a person marked it fully screened.',
-      data: { status },
+      class: 'video-progress',
+      text: videoProgress(video.sightings, video.unlabeled, video.watched_percent),
+      title: 'The labeled sightings, the points to review, and the percent of the video watched. Sponge Screener marks the video done once every second is watched and nothing is left to review.',
     }),
-    later > 0 ? el('span', {
-      class: 'video-later',
-      text: `· ${later} later`,
-      title: 'Points saved for later in the video, each still waiting for a species. Give them species from the To label list.',
-    }) : '',
-    el('span', {
+    format.text ? el('span', {
       class: 'format',
       text: format.text,
-      title: 'Plays now means Chrome plays the format directly. Needs conversion means Sponge Screener converts the file with FFmpeg first, which takes a few minutes.',
+      title: 'Sponge Screener converts this file with FFmpeg before it plays, which takes a few minutes.',
       data: { format: format.kind },
-    }),
+    }) : '',
   ]);
-
   const size = formatBytes(video.size);
   const open = el('button', {
     class: 'video-open',
@@ -937,12 +968,20 @@ function applySettings(data) {
   updateMatches();
 }
 
+/** What each color group means, for the key's tooltip and screen readers. */
+const PIN_TIER_WORDS = Object.freeze({
+  original: 'Green: Phase 1.',
+  added: 'Pink: Phase 2.',
+  other: 'Gray: Phase 3.',
+});
+
 /** Draw the ten pinned-species keycaps. */
 function renderPins() {
   const nodes = PIN_KEYS.map((slot) => {
     const code = state.pins[slot] || '';
     const species = speciesByCode(code);
     const name = species ? species.name : '';
+    const tier = speciesTier(species && species.part);
     const parts = binomialParts(name);
     const nameNodes = parts
       ? [el('span', { class: 'pin-genus', text: `${parts.initial} ` }), parts.epithet]
@@ -950,11 +989,11 @@ function renderPins() {
     const choose = el('button', {
       class: 'pin-choose',
       title: code
-        ? `Save the open mark as ${name || code}; the video stays paused. The ${slot} key does the same, and Shift with it plays on.`
+        ? `Save the open mark as ${name || code}; the video stays paused. The ${slot} key does the same, and Shift with it plays on. ${PIN_TIER_WORDS[tier]}`
         : `Key ${slot} holds no species yet. Highlight a species in the filter list, then click the pin in the corner of the key.`,
       attrs: {
         type: 'button',
-        'aria-label': code ? `Key ${slot}: ${code}, ${name}` : `Key ${slot}: empty`,
+        'aria-label': code ? `Key ${slot}: ${code}, ${name}. ${PIN_TIER_WORDS[tier]}` : `Key ${slot}: empty`,
       },
       data: { slot },
     }, [
@@ -971,7 +1010,7 @@ function renderPins() {
     return el('div', {
       class: 'pin-slot',
       attrs: { role: 'group' },
-      data: { slot, code },
+      data: { slot, code, tier },
     }, [choose, assign]);
   });
   dom.pins.replaceChildren(...nodes);
@@ -1086,6 +1125,29 @@ function updateMatches() {
   renderMatches();
 }
 
+/**
+ * Add a genus or species to the list after the annotator confirms it.
+ * @param {string} typed The name as typed.
+ * @returns {Promise<?string>} The species code, or null when cancelled or refused.
+ */
+async function addTaxon(typed) {
+  const name = typed.trim().replace(/^./, (letter) => letter.toUpperCase());
+  if (!window.confirm(`Add ${name} to the species list?`)) {
+    return null;
+  }
+  try {
+    const answer = await request('POST', '/api/species', { name });
+    applySettings(answer);
+    guide.data = null;
+    loadGuide();
+    toast(`Added ${answer.code} ${speciesByCode(answer.code).name}`);
+    return answer.code;
+  } catch (error) {
+    toast(`${name} was not added. ${endSentence(error.message)}`, 'error');
+    return null;
+  }
+}
+
 /** Draw the list of matching species above the filter box. It shows while the box has focus. */
 function renderMatches() {
   dom.matches.hidden = !state.filterOpen;
@@ -1099,10 +1161,15 @@ function renderMatches() {
   }
   if (state.matches.length === 0) {
     dom.filter.removeAttribute('aria-activedescendant');
-    dom.matches.replaceChildren(el('li', {
-      class: 'match-empty',
-      text: `No species matches "${state.filterQuery.trim()}". Backspace to edit.`,
-    }));
+    const typed = state.filterQuery.trim();
+    const add = el('button', {
+      class: 'button match-add',
+      text: `Add ${typed}`,
+      title: `Add ${typed} to the species list as Phase 3. Sponge Screener gives it a four-letter code and keeps it in custom_species.csv in the data folder.`,
+      attrs: { type: 'button' },
+    });
+    add.addEventListener('click', () => addTaxon(typed).then(updateMatches));
+    dom.matches.replaceChildren(el('li', { class: 'match-empty' }, [add]));
     return;
   }
   const pinOf = new Map(PIN_KEYS.filter((slot) => state.pins[slot]).map((slot) => [state.pins[slot], slot]));
@@ -1113,6 +1180,9 @@ function renderMatches() {
       el('span', { class: 'match-code', text: code }),
       el('span', { class: 'match-name', text: species ? species.name : '' }),
     ];
+    if (species && species.name_changes && species.name_changes.length > 0) {
+      children.push(el('span', { class: 'match-was', text: `was ${abbreviatedName(species.name_changes[0].name)}` }));
+    }
     if (pinOf.has(code)) {
       children.push(el('kbd', { text: pinOf.get(code), title: `This species sits on key ${pinOf.get(code)}.` }));
     }
@@ -1239,6 +1309,8 @@ async function openVideo(entry, jump = null) {
     endMark();
   }
   savePosition();
+  saveWatched();
+  runtime.watch.breakRun();
   stopVideoTimers();
   runtime.jump = jump;
   runtime.loadToken += 1;
@@ -1250,12 +1322,10 @@ async function openVideo(entry, jump = null) {
   state.tracks = {};
   state.trackPending = [];
   state.conversion = null;
-  state.videoStatus = entry.status === 'done' ? 'done' : 'in progress';
   dom.currentVideo.textContent = entry.name;
   dom.currentVideo.title = `The open video's full bucket key is ${entry.key}.`;
   renderBrowser();
   renderSightings();
-  renderDone();
   renderMarkBar();
 
   if (entry.converted === 'done') {
@@ -1275,7 +1345,6 @@ async function openVideo(entry, jump = null) {
     return;
   }
   if (opened.status === 'fulfilled' && opened.value.video) {
-    state.videoStatus = opened.value.video.Status === 'done' ? 'done' : 'in progress';
     const row = videoEntry(entry.key);
     if (row && row.status === 'new') {
       row.status = 'in progress';
@@ -1292,7 +1361,6 @@ async function openVideo(entry, jump = null) {
   }
   renderBrowser();
   renderSightings();
-  renderDone();
   drawOverlay();
 }
 
@@ -1556,8 +1624,85 @@ function savePosition() {
   }
 }
 
+/**
+ * Decide whether the picture is in front of the annotator: the tab in view, no card over
+ * the video, and a speed on the speed control. A held arrow key plays faster than any of
+ * them, so a scrub never counts.
+ * @returns {boolean} True when the annotator can be watching the video.
+ */
+function pictureInView() {
+  return Boolean(state.key) && !dom.video.seeking && !document.hidden
+    && dom.coverage.hidden && dom.help.hidden && dom.video.playbackRate <= SPEEDS[SPEEDS.length - 1];
+}
+
+/**
+ * Decide whether this moment counts as watching: forward playback with the picture in view.
+ * @returns {boolean} True when the video is being watched.
+ */
+function countsAsWatching() {
+  return pictureInView() && !dom.video.paused && !dom.video.ended;
+}
+
+/**
+ * Save the stretches watched since the last save. A failed save keeps them for the next
+ * one while the same video is open; any stretch lost shows as unwatched, never as watched.
+ * @param {boolean} [force=false] True asks the server even with nothing new, to read the summary.
+ * @returns {Promise<?object>} The video's watched summary, or null when nothing was asked or the save failed.
+ */
+async function saveWatched(force = false) {
+  const key = state.key;
+  if (!key) {
+    return null;
+  }
+  const ranges = runtime.watch.takeRanges();
+  if (ranges.length === 0 && !force) {
+    return null;
+  }
+  runtime.watchSavedAt = Date.now();
+  const duration = dom.video.duration;
+  const body = { key, ranges, duration: Number.isFinite(duration) && duration > 0 ? duration : null };
+  try {
+    const answer = await request('POST', '/api/videos/watched', body);
+    runtime.watchWarned = false;
+    return answer.watched;
+  } catch (error) {
+    if (key === state.key) {
+      runtime.watch.restore(ranges);
+    }
+    if (!runtime.watchWarned) {
+      runtime.watchWarned = true;
+      toast(`The watched time was not saved. ${endSentence(error.message)}`, 'error');
+    }
+    return null;
+  }
+}
+
+/** Send the last stretches as the page closes, on a request that outlives the page. */
+function saveWatchedOnExit() {
+  const ranges = runtime.watch.takeRanges();
+  if (state.key && ranges.length > 0) {
+    const duration = dom.video.duration;
+    const headers = { [MUTATION_HEADER]: '1', 'Content-Type': 'application/json' };
+    if (state.run) {
+      headers[RUN_HEADER] = encodeURIComponent(state.run);
+    }
+    fetch('/api/videos/watched', {
+      method: 'POST',
+      keepalive: true,
+      headers,
+      body: JSON.stringify({ key: state.key, ranges, duration: Number.isFinite(duration) && duration > 0 ? duration : null }),
+    }).catch(() => {
+      // The page is closing, so nobody is left to tell; the stretch shows as unwatched.
+    });
+  }
+}
+
 /** Follow the playhead: the clock, the scrub bar, the saved position, the pending mark. */
 function onTimeUpdate() {
+  runtime.watch.advance(dom.video.currentTime, countsAsWatching());
+  if (Date.now() - runtime.watchSavedAt > WATCH_SAVE_MS) {
+    saveWatched();
+  }
   if (Date.now() - runtime.positionSavedAt > POSITION_SAVE_MS) {
     savePosition();
   }
@@ -1571,7 +1716,7 @@ function onTimeUpdate() {
 
 /** Tell the annotator what to do when the video reaches its end. */
 function onEnded() {
-  toast('End of the video. Press D when it is fully screened, then N for the next one.', 'info', ERROR_TOAST_MS);
+  toast('End of the video. Press N for the next one.', 'info');
 }
 
 /** Play when paused, pause when playing. At the end of the video, play starts over from the top. */
@@ -1649,7 +1794,7 @@ function setDeck(shown) {
  */
 function setGuideDock(docked) {
   state.guideDocked = docked;
-  document.body.dataset.guideDock = docked ? 'docked' : 'floating';
+  applyGuideDock();
   dom.guideDock.setAttribute('aria-pressed', String(docked));
   dom.guideDock.setAttribute('aria-label', docked ? 'Let the guide float over the page' : 'Dock the guide beside the video');
   storageSet(STORAGE.guideDock, docked ? '1' : '0');
@@ -1699,49 +1844,6 @@ function renderScrubMarks() {
     }
   }
   dom.scrubMarks.replaceChildren(...nodes);
-}
-
-/** Draw the done button from the status of the open video. */
-function renderDone() {
-  const done = state.videoStatus === 'done';
-  dom.done.disabled = !state.key;
-  dom.done.setAttribute('aria-pressed', String(done));
-  dom.doneLabel.textContent = done ? 'Done' : 'Mark done';
-}
-
-/**
- * Mark the open video as fully screened, or reopen it.
- * @returns {Promise<void>} Settles after the server stored or refused the change.
- */
-async function toggleDone() {
-  if (!state.key) {
-    toast('Open a video first.', 'info');
-    return;
-  }
-  const key = state.key;
-  const done = state.videoStatus !== 'done';
-  const later = state.rows.filter((row) => labelStatus(row) === 'unlabeled').length;
-  if (done && later > 0) {
-    // The server refuses too; the page answers first so the refusal needs no round trip.
-    toast(`The done status was not saved. done: this video has ${later} unlabeled point(s). Label or delete them first, because a done video tells OnDeck that missing pinned species are absent.`, 'error');
-    return;
-  }
-  try {
-    const answer = await request('POST', '/api/videos/done', { key, done });
-    const status = answer.video && answer.video.Status === 'done' ? 'done' : 'in progress';
-    const entry = videoEntry(key);
-    if (entry) {
-      entry.status = status;
-    }
-    if (key === state.key) {
-      state.videoStatus = status;
-    }
-    toast(status === 'done' ? 'Marked done. Press N for the next video.' : 'Reopened. The video is in progress again.');
-  } catch (error) {
-    toast(`The done status was not saved. ${endSentence(error.message)}`, 'error');
-  }
-  renderDone();
-  renderBrowser();
 }
 
 /** Open the video that follows the open one in the list on screen. */
@@ -2057,7 +2159,7 @@ function drawOverlay() {
       tag = drawTag(ctx, rect, '?', shape, { fill: LATER_COLOR, ink: LATER_INK, outline: '#ffffff' });
     } else {
       shape = drawMark(ctx, rect, saved, { color: '#2a2a2a', width: 1.5, radius: 8 });
-      tag = drawTag(ctx, rect, `${saved.code} saved`, shape, {
+      tag = drawTag(ctx, rect, speciesTag(saved.code), shape, {
         fill: 'rgba(20, 20, 20, 0.82)', ink: '#ffffff', outline: 'rgba(255, 255, 255, 0.7)',
       });
     }
@@ -2114,6 +2216,16 @@ function drawFlashes(ctx, rect) {
 }
 
 /**
+ * Word the label of a species on the picture.
+ * @param {string} code The species code.
+ * @returns {string} Such as "A. cauliformis", or the code for a species not on the list.
+ */
+function speciesTag(code) {
+  const species = speciesByCode(code);
+  return species ? abbreviatedName(species.name) : code;
+}
+
+/**
  * Add a flash label for a pick and keep the overlay redrawing while it fades. The flash
  * stays in the list while its save is unsettled, however long the server takes.
  * @param {string} key The S3 key of the video.
@@ -2124,13 +2236,12 @@ function drawFlashes(ctx, rect) {
  *   until: number, failed: boolean, pending: boolean}} The flash; the save settles it.
  */
 function addFlash(key, time, mark, code) {
-  const species = code ? speciesByCode(code) : null;
   const flash = {
     key,
     time,
     point: mark.point,
     box: mark.box,
-    text: code ? `${code} ${shortLabel(species ? species.name : '', FLASH_NAME_CHARS)}`.trim() : 'later',
+    text: code ? speciesTag(code) : 'review',
     later: !code,
     until: performance.now() + FLASH_MS,
     failed: false,
@@ -2186,9 +2297,9 @@ function renderMarkBar() {
   }
   if (pending) {
     const where = `${QUADRANT_PHRASES[pending.quadrant]} · ${formatClock(pending.time)} · ${pending.box ? 'box' : 'point'}`;
-    let action = 'pick a species in the wheel, or Space for later';
+    let action = 'pick a species in the wheel, or Space for review';
     if (pending.mode === 'edit' && pending.status === 'unlabeled') {
-      action = `${pending.rowId} Later: pick a species, or Space to keep it for later`;
+      action = `${pending.rowId} review: pick a species, or Space to keep it`;
     } else if (pending.mode === 'edit') {
       action = `${pending.rowId} ${pending.code}: pick a new species, or Space to unlabel it`;
     }
@@ -2383,7 +2494,7 @@ function openEdit(row) {
  */
 function hubLabelOf(pending) {
   if (pending.mode === 'new') {
-    return 'Later';
+    return 'Review';
   }
   return pending.status === 'unlabeled' ? 'Keep' : 'Unlabel';
 }
@@ -2428,6 +2539,15 @@ function openWheel() {
     scale: place.scale,
     markPx: place.markPx,
   });
+}
+
+/** Center the messages over the video, so a docked guide never covers them or their buttons. */
+function placeToasts() {
+  const stage = dom.stage.getBoundingClientRect();
+  if (stage.width > 0) {
+    dom.toasts.style.left = `${stage.left + stage.width / 2}px`;
+    dom.toasts.style.width = `${Math.min(560, Math.max(0, stage.width - 16))}px`;
+  }
 }
 
 /** Put an open wheel back on its mark after the window, the stage, or full screen changed size. */
@@ -2815,7 +2935,7 @@ function onSaved(save, answer) {
   refreshTally();
   refreshToLabel();
   drawOverlay();
-  toast(later ? `Saved ${row.ID} for later` : `Saved ${row.ID} ${row.SpeciesCode}`);
+  toast(later ? `${row.ID} saved for review` : `Saved ${row.ID} ${row.SpeciesCode}`);
   applyReopened(answer, save.key);
 }
 
@@ -2902,7 +3022,7 @@ async function relabelPending(pending, code, stay) {
       throw new ApiError(`row: the server answered without ${id}. Reload the page before you change it again.`, 0);
     }
     applyRelabel(answer.row, pending.status);
-    toast(code ? `${id} is now ${code}` : `${id} waits in the To label list`);
+    toast(code ? `${id} is now ${code}` : `${id} waits in the Review list`);
     applyReopened(answer, pending.key);
   } catch (error) {
     toast(`${id} was not changed. ${endSentence(error.message)}`, 'error');
@@ -2960,10 +3080,6 @@ async function refreshVideoStatus(key) {
   if (entry) {
     entry.status = status;
   }
-  if (key === state.key) {
-    state.videoStatus = status;
-  }
-  renderDone();
   renderBrowser();
 }
 
@@ -2982,12 +3098,7 @@ function applyReopened(answer, key) {
   if (entry) {
     entry.status = 'in progress';
   }
-  if (key === state.key) {
-    state.videoStatus = 'in progress';
-  }
-  renderDone();
   renderBrowser();
-  toast('This video is back in progress because it now has a point to label.', 'info');
 }
 
 // ------------------------------------------------------- sightings and tally
@@ -3078,12 +3189,12 @@ function sightingNode(row) {
     class: 'sighting-jump',
     title: title.trim(),
     attrs: { type: 'button' },
-    data: { id: row.ID },
+    data: { id: row.ID, code: row.SpeciesCode || '' },
   }, [
     cropThumb(row),
     el('span', { class: 'sighting-text' }, [
       el('span', { class: 'sighting-line' }, [
-        el('span', { class: 'sighting-code', text: status === 'unlabeled' ? 'Later' : row.SpeciesCode }),
+        el('span', { class: 'sighting-code', text: status === 'unlabeled' ? 'Review' : row.SpeciesCode }),
         el('span', { class: 'sighting-time', text: clock }),
       ]),
       el('span', { class: 'sighting-sub', text: `${row.ID} · ${row.Notes || ''}` }),
@@ -3176,7 +3287,7 @@ async function deleteSighting(id, doneText = '') {
     }
     const later = labelStatus(gone) === 'unlabeled';
     adjustVideoEntry(key, later ? 'unlabeled' : 'sightings', -1);
-    toast(doneText || (later ? `Removed ${id}, a point saved for later` : `Removed ${id} ${gone.SpeciesCode || ''}`.trim()));
+    toast(doneText || (later ? `Removed ${id}, a review point` : `Removed ${id} ${gone.SpeciesCode || ''}`.trim()));
   } catch (error) {
     toast(`${id} was not removed. ${endSentence(error.message)}`, 'error');
   }
@@ -3290,7 +3401,7 @@ function renderTally() {
   dom.tallyEmpty.textContent = state.tallyError || '';
   const sightings = state.tallyTotal === 1 ? '1 sighting' : `${state.tallyTotal} sightings`;
   const points = state.tallyUnlabeled === 1 ? '1 point' : `${state.tallyUnlabeled} points`;
-  dom.tallyTotal.textContent = `${sightings} across all videos. ${points} to label.`;
+  dom.tallyTotal.textContent = `${sightings} across all videos. ${points} to review.`;
   const rows = mergeTally(state.tally, state.pins, state.species);
   const nodes = [];
   let dividerPlaced = false;
@@ -3302,6 +3413,8 @@ function renderTally() {
     }
     dividerPlaced = dividerPlaced || row.pin === null;
     const under = row.sightings < state.tallyTarget;
+    const known = speciesByCode(row.code);
+    row.part = known ? known.part : '';
     const pinBox = el('span', {
       class: row.pin ? 'tally-pin' : 'tally-pin tally-pin-none',
       text: row.pin || '',
@@ -3309,7 +3422,7 @@ function renderTally() {
     });
     nodes.push(el('tr', {
       title: `${row.name}: ${row.sightings} sightings in ${row.videos} videos. ${under ? `It needs ${state.tallyTarget - row.sightings} more to reach the target.` : 'It reached the target.'}`,
-      data: { code: row.code, under: under ? '1' : '0', pinned: row.pin ? '1' : '0' },
+      data: { code: row.code, under: under ? '1' : '0', pinned: row.pin ? '1' : '0', tier: speciesTier(row.part) },
     }, [
       el('td', {}, [el('span', { class: 'tally-code' }, [pinBox, row.code])]),
       el('td', { class: 'num tally-seen', text: under ? `${row.sightings}/${state.tallyTarget}` : String(row.sightings) }),
@@ -3336,7 +3449,7 @@ async function refreshToLabel() {
     const answer = await request('GET', '/api/observations?status=unlabeled');
     rows = Array.isArray(answer.rows) ? answer.rows : [];
   } catch (error) {
-    problem = `The To label list did not load. ${endSentence(error.message)}`;
+    problem = `The Review list did not load. ${endSentence(error.message)}`;
   }
   if (token !== runtime.toLabelToken) {
     return;
@@ -3352,7 +3465,7 @@ async function refreshToLabel() {
 function renderToLabel() {
   dom.toLabelCount.textContent = String(state.toLabel.length);
   dom.toLabel.replaceChildren(...state.toLabel.slice().reverse().map(toLabelNode));
-  dom.toLabelEmpty.textContent = state.toLabelError || 'No points waiting for a label.';
+  dom.toLabelEmpty.textContent = state.toLabelError || 'Nothing to review.';
   dom.toLabelEmpty.hidden = state.toLabel.length > 0 && !state.toLabelError;
 }
 
@@ -3584,23 +3697,173 @@ async function joinRun() {
 }
 
 /**
- * Ask the server for the export package and show where it went.
- * @returns {Promise<void>} Settles after the server wrote or refused the package.
+ * Read which videos this browser left out last time.
+ * @returns {Set<string>} Their keys, or none when the browser kept nothing.
  */
-async function exportPackage() {
-  dom.exportButton.disabled = true;
+function readExportUnchecked() {
   try {
-    const answer = await request('POST', '/api/export', {});
-    toast(exportSummary(answer), 'ok', LONG_TOAST_MS);
+    return new Set(JSON.parse(localStorage.getItem(EXPORT_UNCHECKED_STORAGE)) || []);
   } catch (error) {
-    toast(`The export failed. ${endSentence(error.message)}`, 'error', LONG_TOAST_MS);
-  } finally {
-    dom.exportButton.disabled = false;
+    return new Set();
   }
 }
 
+/**
+ * Keep the videos left out for the next export in this browser, and show the change.
+ * @param {Set<string>} unchecked Their keys.
+ */
+function setExportUnchecked(unchecked) {
+  runtime.exportUnchecked = unchecked;
+  try {
+    localStorage.setItem(EXPORT_UNCHECKED_STORAGE, JSON.stringify([...unchecked]));
+  } catch (error) {
+    // The choice still holds until the page reloads.
+  }
+  renderExportPicker();
+}
+
+/**
+ * Draw one checkbox row of the picker.
+ * @param {string} name The row's name.
+ * @param {string} counts The row's counts.
+ * @param {'all'|'some'|'none'} choice How much of the row is checked.
+ * @param {function(boolean): void} onChange Takes the new checked state.
+ * @param {string} rowClass The class of the row.
+ * @returns {HTMLElement} The row.
+ */
+function exportRow(name, counts, choice, onChange, rowClass) {
+  const box = el('input', { attrs: { type: 'checkbox', 'aria-label': name } });
+  box.checked = choice === 'all';
+  box.indeterminate = choice === 'some';
+  box.addEventListener('change', () => onChange(box.checked));
+  return el('label', { class: rowClass }, [box, el('span', { text: name }), el('span', { class: 'export-counts', text: counts })]);
+}
+
+/** Draw the picker from the videos on offer and the ones left out. */
+function renderExportPicker() {
+  const videos = runtime.exportVideos;
+  const unchecked = runtime.exportUnchecked;
+  if (!videos.length) {
+    dom.exportList.replaceChildren(el('p', { class: 'empty', text: 'No sightings yet.' }));
+  } else {
+    dom.exportList.replaceChildren(...groupBySite(videos).flatMap((group) => [
+      exportRow(
+        group.site,
+        `${group.videos.length} video${group.videos.length === 1 ? '' : 's'}`,
+        groupState(group.videos, unchecked),
+        (checked) => setExportUnchecked(setGroup(group.videos, unchecked, checked)),
+        'export-row export-site',
+      ),
+      ...group.videos.map((video) => exportRow(
+        video.transect,
+        videoCounts(video),
+        unchecked.has(video.key) ? 'none' : 'all',
+        (checked) => setExportUnchecked(setGroup([video], unchecked, checked)),
+        'export-row',
+      )),
+    ]));
+  }
+  const none = videos.every((video) => unchecked.has(video.key));
+  dom.exportGo.disabled = none;
+  dom.exportGo.textContent = exportLabel(videos, unchecked);
+}
+
+/**
+ * Open or close the export picker. Opening reads the videos with sightings again.
+ * @param {boolean} [open] True opens, false closes, and no value flips the picker.
+ * @returns {Promise<void>} Settles after the picker shows the videos or the error.
+ */
+async function toggleExportPicker(open) {
+  const show = open === undefined ? dom.exportPicker.hidden : open;
+  dom.exportPicker.hidden = !show;
+  dom.exportButton.setAttribute('aria-expanded', String(show));
+  if (!show) {
+    return;
+  }
+  try {
+    runtime.exportVideos = (await request('GET', '/api/export/choices')).videos;
+    runtime.exportUnchecked = readExportUnchecked();
+    renderExportPicker();
+  } catch (error) {
+    dom.exportGo.disabled = true;
+    dom.exportList.replaceChildren(el('p', { class: 'empty', text: `The videos did not load. ${endSentence(error.message)}` }));
+  }
+}
+
+/**
+ * Start the video export, or fetch the result when it is already running.
+ * @returns {Promise<void>} Settles after the job started or the error shows.
+ */
+async function startVideoExport() {
+  toggleExportPicker(false);
+  dom.exportButton.disabled = true;
+  try {
+    const status = await request('POST', '/api/export/videos', exportRequest(runtime.exportVideos, runtime.exportUnchecked));
+    toast('Preparing the export with videos. You can keep working.', 'info');
+    runtime.videoExportRun = status.run;
+    followVideoExport(status);
+  } catch (error) {
+    dom.exportButton.disabled = false;
+    toast(`The export did not start. ${endSentence(error.message)}`, 'error', LONG_TOAST_MS);
+  }
+}
+
+/**
+ * Show the video export's progress on its button until it ends.
+ * @param {object} status The job's state.
+ */
+function followVideoExport(status) {
+  window.clearTimeout(runtime.videoExportTimer);
+  if (status.state === 'running') {
+    const share = Math.round(((status.done + status.fraction) / Math.max(1, status.total)) * 100);
+    dom.exportButton.disabled = true;
+    dom.exportButton.textContent = `Export ${status.done + 1 > status.total ? status.total : status.done + 1}/${status.total} (${share}%)`;
+    dom.exportButton.title = status.message ? `Working on ${status.message}.` : 'Preparing the videos.';
+    runtime.videoExportTimer = window.setTimeout(pollVideoExport, VIDEO_EXPORT_POLL_MS);
+    return;
+  }
+  dom.exportButton.disabled = false;
+  dom.exportButton.textContent = 'Export';
+  dom.exportButton.title = runtime.exportTitle;
+  // A zip from another run is an older export, left when the app restarted during this one.
+  if (runtime.videoExportWatched && status.state === 'done' && status.run !== runtime.videoExportRun) {
+    toast('The export stopped when the app restarted. Click Export to finish it.', 'error', LONG_TOAST_MS);
+  } else if (runtime.videoExportWatched && status.state === 'done') {
+    const link = el('a', { attrs: { href: withRun('/api/export/videos/download', state.run), download: status.name } });
+    document.body.append(link);
+    link.click();
+    link.remove();
+    toast(`Downloading ${status.name}.`, 'ok', LONG_TOAST_MS);
+  } else if (runtime.videoExportWatched && status.state === 'failed') {
+    toast(`The export failed. ${endSentence(status.message)}`, 'error', LONG_TOAST_MS);
+  }
+  runtime.videoExportWatched = false;
+}
+
+/** Ask how far the video export has come. A lost answer tries again at the next turn. */
+async function pollVideoExport() {
+  try {
+    runtime.videoExportWatched = true;
+    followVideoExport(await request('GET', '/api/export/videos'));
+  } catch (error) {
+    runtime.videoExportTimer = window.setTimeout(pollVideoExport, VIDEO_EXPORT_POLL_MS);
+  }
+}
+
+/** The resizable panes, set up when the page starts. */
+let panes = null;
+
 /** The species guide: reference photos and the ID guide text, served from /guide/. */
-const guide = { data: null, code: null, error: '', loading: null };
+const guide = {
+  data: null,
+  code: null,
+  error: '',
+  loading: null,
+  view: 'species',
+  phases: new Set(['original', 'added']),
+  crops: null,
+  drawn: null,
+};
 
 /**
  * Load guide.json once. A missing guide leaves a message instead of photos.
@@ -3649,6 +3912,62 @@ function showGuide(code, open = true) {
   }
 }
 
+/** Bring back the view and the phases from the last visit. */
+function restoreCompare() {
+  let stored = null;
+  try {
+    stored = JSON.parse(storageGet(STORAGE.compare));
+  } catch (error) {
+    stored = null;
+  }
+  if (stored && Array.isArray(stored.phases)) {
+    guide.phases = new Set(stored.phases);
+    for (const chip of dom.comparePhases.children) {
+      chip.setAttribute('aria-pressed', String(guide.phases.has(chip.dataset.tier)));
+    }
+  }
+  guide.view = stored && stored.view === 'compare' ? 'compare' : 'species';
+  dom.guide.dataset.view = guide.view;
+  dom.guideCompare.setAttribute('aria-pressed', String(guide.view === 'compare'));
+  fitCompareColumn();
+}
+
+/** Dock or float the guide from the annotator's choice and the room in the window. */
+function applyGuideDock() {
+  const wasDocked = document.body.dataset.guideDock === 'docked';
+  document.body.dataset.guideDock = state.guideDocked && roomForGuide() ? 'docked' : 'floating';
+  // A window that shrank has no room for the guide, and a floating one would cover the video.
+  if (wasDocked && !roomForGuide() && !dom.guide.hidden) {
+    runtime.guideClosedForRoom = true;
+    toggleGuide(false);
+  } else if (runtime.guideClosedForRoom && roomForGuide()) {
+    runtime.guideClosedForRoom = false;
+    toggleGuide(true);
+  }
+}
+
+/**
+ * Tell whether the window has room for the guide beside the video.
+ * @returns {boolean} True when the window is wide enough.
+ */
+function roomForGuide() {
+  return window.innerWidth >= GUIDE_DOCK_MIN_WIDTH;
+}
+
+/**
+ * Show a species in the guide when the pointer rests on its name, opening the guide if needed.
+ * @param {MouseEvent} event The mouseover in a list that names species.
+ */
+function onSpeciesHover(event) {
+  const owner = event.target.closest('[data-code]');
+  const code = owner ? owner.dataset.code : '';
+  if (!code || (code === guide.code && !dom.guide.hidden) || (dom.guide.hidden && !roomForGuide())) {
+    return;
+  }
+  window.clearTimeout(runtime.guideFollowTimer);
+  runtime.guideFollowTimer = window.setTimeout(() => showGuide(code), GUIDE_FOLLOW_MS);
+}
+
 /**
  * Show the species the wheel lights in the guide, when the guide is open. The guide never
  * opens by itself; it follows the pointer or Tab only while it is already on screen.
@@ -3674,6 +3993,11 @@ function toggleGuide(open) {
   const show = open === undefined ? dom.guide.hidden : open;
   dom.guide.hidden = !show;
   dom.guideToggle.setAttribute('aria-expanded', show ? 'true' : 'false');
+  // The guide takes room from or gives room to the panes beside it.
+  if (panes) {
+    panes.refit();
+    fitCompareColumn();
+  }
   if (show) {
     if (!guide.code) {
       guide.code = state.pins[PIN_KEYS[0]] || (state.species[0] && state.species[0].code) || null;
@@ -3688,6 +4012,11 @@ function renderGuide() {
   if (dom.guide.hidden) {
     return;
   }
+  if (guide.view === 'compare') {
+    renderCompare();
+    return;
+  }
+  guide.drawn = null;
   dom.guideImages.textContent = '';
   if (guide.error) {
     dom.guideText.textContent = '';
@@ -3699,14 +4028,25 @@ function renderGuide() {
     dom.guideText.textContent = 'Loading the guide.';
     return;
   }
-  const item = guide.data.find((entry) => entry.code === guide.code) || guide.data[0];
+  const item = guide.code
+    ? guide.data.find((entry) => entry.code === guide.code)
+    : guide.data[0];
   if (!item) {
-    dom.guideText.textContent = 'The guide holds no species.';
+    const named = speciesByCode(guide.code);
+    dom.guideNotice.hidden = true;
+    dom.guideCount.textContent = '';
+    dom.guideText.textContent = named ? `${named.name} has no guide entry.` : 'The guide holds no species.';
     return;
   }
   guide.code = item.code;
   dom.guideSpecies.value = item.code;
   dom.guideText.textContent = item.description || 'No description in the ID guide yet.';
+  const known = speciesByCode(item.code);
+  const changes = known && known.name_changes ? known.name_changes : [];
+  dom.guideNotice.hidden = changes.length === 0;
+  dom.guideNotice.textContent = changes
+    .map((change) => `Name changed: was ${change.name} (${change.source}, ${change.changed}).`)
+    .join(' ');
   dom.guideCount.textContent = item.images.length ? `${item.images.length} photos` : 'no photos';
   if (!item.images.length) {
     dom.guideImages.append(el('p', { class: 'guide-empty', text: `No reference photos for ${item.name} in the species viewer.` }));
@@ -3722,14 +4062,182 @@ function renderGuide() {
       attrs: { role: 'button', tabindex: '0' },
       title: `Enlarge the photo of ${item.name}. Click the large photo or press Escape to shrink it again.`,
     }, [img]);
+    const chosen = known && (known.exemplar === file || (!known.exemplar && file === item.images[0]));
+    const star = el('button', {
+      class: 'guide-star',
+      text: chosen ? '\u2605' : '\u2606',
+      title: `Use this photo for ${item.name} in Compare. Sponge Screener remembers the choice in guide_exemplars.json beside the guide folder.`,
+      attrs: { type: 'button', 'aria-label': `Use this photo for ${item.name} in Compare`, 'aria-pressed': String(Boolean(chosen)) },
+    });
+    star.addEventListener('click', (event) => {
+      event.stopPropagation();
+      chooseExemplar(item.code, file);
+    });
+    tile.append(star);
     tile.addEventListener('click', () => enlargeGuideImage(src, item.name));
     tile.addEventListener('keydown', (event) => {
-      if (event.key === 'Enter' || event.key === ' ') {
+      if (event.target === tile && (event.key === 'Enter' || event.key === ' ')) {
         event.preventDefault();
         enlargeGuideImage(src, item.name);
       }
     });
     dom.guideImages.append(tile);
+  }
+}
+
+/**
+ * Save the photo that stands for a species in the compare view.
+ * @param {string} code The species code.
+ * @param {string} file The photo's file name.
+ * @returns {Promise<void>} Settles after the guide shows the choice or the error.
+ */
+async function chooseExemplar(code, file) {
+  try {
+    applySettings(await request('POST', '/api/guide/exemplar', { code, file }));
+    guide.drawn = null;
+    renderGuide();
+  } catch (error) {
+    toast(`The photo was not saved. ${endSentence(error.message)}`, 'error');
+  }
+}
+
+/**
+ * Turn the compare view on or off, opening the guide when it is closed.
+ * @param {boolean} [on] The wanted state; omitted flips it.
+ */
+function setCompare(on = dom.guide.hidden || guide.view !== 'compare') {
+  guide.view = on ? 'compare' : 'species';
+  guide.drawn = null;
+  dom.guide.dataset.view = guide.view;
+  dom.guideCompare.setAttribute('aria-pressed', String(on));
+  saveCompare();
+  fitCompareColumn();
+  if (dom.guide.hidden) {
+    toggleGuide(true);
+  } else {
+    renderGuide();
+  }
+}
+
+/** Remember the view and the phases shown. */
+function saveCompare() {
+  storageSet(STORAGE.compare, JSON.stringify({ view: guide.view, phases: [...guide.phases] }));
+}
+
+/** Give the compare view a wider column until the annotator chooses a width by dragging. */
+function fitCompareColumn() {
+  if (panes.isSized('guide')) {
+    return;
+  }
+  if (guide.view === 'compare') {
+    document.documentElement.style.setProperty('--guide-dock-width', `${panes.clamp('guide', window.innerWidth * COMPARE_COLUMN_SHARE)}px`);
+  } else {
+    document.documentElement.style.removeProperty('--guide-dock-width');
+  }
+}
+
+/** Load the crops that stand in for species with no guide photo, once per page. */
+async function loadCompareCrops() {
+  guide.crops = new Map();
+  try {
+    const answer = await request('GET', '/api/observations?status=labeled');
+    for (const row of answer.rows || []) {
+      if (row.SpeciesCode && row.CropFileName && !guide.crops.has(row.SpeciesCode)) {
+        guide.crops.set(row.SpeciesCode, `/media/crops/${encodeURIComponent(row.CropFileName)}`);
+      }
+    }
+  } catch (error) {
+    toast(`Your own crops did not load. ${endSentence(error.message)}`, 'error');
+  }
+  guide.drawn = null;
+  renderGuide();
+}
+
+/**
+ * Find the photo that stands for a species.
+ * @param {object} species The species.
+ * @returns {?string} The photo address, or null when there is none.
+ */
+function comparePhoto(species) {
+  const entry = (guide.data || []).find((item) => item.code === species.code);
+  const images = entry ? entry.images : [];
+  if (images.length > 0) {
+    const file = images.includes(species.exemplar) ? species.exemplar : images[0];
+    return `/guide/${encodeURIComponent(species.code)}/${encodeURIComponent(file)}`;
+  }
+  return guide.crops ? guide.crops.get(species.code) || null : null;
+}
+
+/**
+ * Build one panel of the compare view.
+ * @param {object} species The species.
+ * @returns {HTMLElement} The panel.
+ */
+function compareTile(species) {
+  const src = comparePhoto(species);
+  const photo = src
+    ? el('button', {
+      class: 'compare-photo',
+      title: `Enlarge this photo of ${species.name} over the video; a click on the large photo closes it.`,
+      attrs: { type: 'button' },
+    }, [el('img', { attrs: { src, alt: species.name, loading: 'lazy' } })])
+    : el('div', { class: 'compare-none', text: 'No photo' });
+  if (src) {
+    photo.addEventListener('click', () => enlargeGuideImage(src, species.name));
+  }
+  const name = el('button', {
+    class: 'compare-name',
+    title: `Open every guide photo and the ID guide description of ${species.name}.`,
+    attrs: { type: 'button' },
+  }, [el('span', { class: 'compare-code', text: species.code }), abbreviatedName(species.name)]);
+  name.addEventListener('click', () => {
+    setCompare(false);
+    showGuide(species.code);
+  });
+  return el('div', {
+    class: 'compare-tile',
+    data: { code: species.code, tier: speciesTier(species.part) },
+  }, [photo, name]);
+}
+
+/** Draw the compare view, or only move its highlight when the panels are already drawn. */
+function renderCompare() {
+  if (guide.error || !guide.data) {
+    guide.drawn = null;
+    dom.guideCount.textContent = '';
+    dom.guideImages.textContent = '';
+    dom.guideImages.append(el('p', { class: 'guide-empty', text: guide.error ? `The guide did not load. ${guide.error}` : 'Loading the guide.' }));
+    return;
+  }
+  const order = PHASE_LEGEND.map((item) => item.tier).filter((tier) => guide.phases.has(tier));
+  const shown = order.flatMap((tier) => state.species.filter((item) => speciesTier(item.part) === tier && item.code !== UNKNOWN_CODE));
+  const signature = shown.map((item) => `${item.code}:${comparePhoto(item)}`).join('|');
+  if (signature !== guide.drawn) {
+    guide.drawn = signature;
+    dom.guideNotice.hidden = true;
+    dom.guideCount.textContent = `${shown.length} species`;
+    dom.guideImages.replaceChildren(...shown.map(compareTile));
+    if (guide.crops === null && shown.some((item) => !comparePhoto(item))) {
+      loadCompareCrops();
+    }
+  }
+  fitCompareRows();
+  for (const tile of dom.guideImages.children) {
+    const current = tile.dataset.code === guide.code;
+    tile.dataset.current = String(current);
+    if (current) {
+      tile.scrollIntoView({ block: 'nearest' });
+    }
+  }
+}
+
+/** Keep the compare photos in proportion as the column changes width. */
+function fitCompareRows() {
+  const tile = dom.guideImages.querySelector('.compare-tile');
+  // A hidden guide measures zero, which would collapse the photos.
+  if (tile && tile.getBoundingClientRect().width > 0) {
+    const height = Math.round(tile.getBoundingClientRect().width * COMPARE_PHOTO_RATIO) + COMPARE_CAPTION_PX;
+    dom.guideImages.style.setProperty('--compare-row', `${height}px`);
   }
 }
 
@@ -3758,6 +4266,124 @@ function closeGuideLarge() {
     return true;
   }
   return false;
+}
+
+/**
+ * Open or close the coverage panel. Opening reads the folder on screen again.
+ * @param {boolean} [open] True opens, false closes, and no value flips the panel.
+ * @returns {Promise<void>} Settles after the panel shows the grid or the error.
+ */
+async function toggleCoverage(open) {
+  const show = open === undefined ? dom.coverage.hidden : open;
+  dom.coverage.hidden = !show;
+  dom.coverageToggle.setAttribute('aria-expanded', String(show));
+  if (!show) {
+    return;
+  }
+  await saveWatched();
+  dom.coverageFolder.textContent = state.prefix;
+  try {
+    const page = await request('GET', `/api/coverage?prefix=${encodeURIComponent(state.prefix)}`);
+    renderCoverage(page);
+  } catch (error) {
+    dom.coverageGrid.replaceChildren(el('p', { class: 'empty', text: `The coverage did not load. ${endSentence(error.message)}` }));
+  }
+}
+
+/**
+ * Draw one row of species counts, with the January count under each.
+ * @param {object} page The /api/coverage answer.
+ * @param {object} video One video of the answer.
+ * @returns {HTMLElement} The table row.
+ */
+function coverageRow(page, video) {
+  const entry = videoEntry(video.key);
+  const name = entry
+    ? el('button', {
+      class: 'coverage-open',
+      text: videoLabel(video.name),
+      title: `Open ${video.name} in the player; the coverage grid closes.`,
+      attrs: { type: 'button' },
+    })
+    : el('span', { text: videoLabel(video.name), title: video.name });
+  if (entry) {
+    name.addEventListener('click', () => {
+      toggleCoverage(false);
+      openVideo(entry);
+    });
+  }
+  const cells = page.species.map((species) => {
+    const earlier = video.reference ? video.reference[species.code] : null;
+    const cell = targetCell(video.counts[species.code], earlier, video.watched, video.unlabeled);
+    return el('td', {
+      class: 'coverage-cell',
+      title: `${species.name}. ${cell.title}`,
+      data: { state: cell.state },
+    }, [
+      el('span', { class: 'coverage-count', text: cell.text }),
+      el('span', { class: 'coverage-reference', text: cell.reference }),
+    ]);
+  });
+  const gaps = video.watched.gaps.length > 0 ? gapSentence(video.watched.gaps) : 'You watched the whole video.';
+  return el('tr', { data: { key: video.key } }, [
+    el('th', { attrs: { scope: 'row' } }, [name]),
+    ...cells,
+    el('td', {
+      class: 'coverage-watched',
+      text: watchedText(video.watched),
+      title: video.watched.percent === null ? 'No watched time is saved for this video. Viewing from before this feature was not recorded.' : gaps,
+      data: { complete: String(video.watched.percent === 100) },
+    }),
+    el('td', { class: 'coverage-number', text: String(video.unlabeled), title: 'Points in this video to review.' }),
+  ]);
+}
+
+/**
+ * Draw the coverage grid.
+ * @param {object} page The /api/coverage answer.
+ */
+function renderCoverage(page) {
+  if (page.videos.length === 0) {
+    dom.coverageGrid.replaceChildren(el('p', { class: 'empty', text: 'This folder shows no videos. Open a folder with videos first.' }));
+    return;
+  }
+  const headers = page.species.map((species) => el('th', {
+    class: 'coverage-species',
+    text: species.code,
+    title: `${species.name}. ${PIN_TIER_WORDS[speciesTier(species.part)]}`,
+    attrs: { scope: 'col' },
+    data: { tier: speciesTier(species.part) },
+  }));
+  const totals = page.species.map((species) => {
+    const count = page.videos.reduce((sum, video) => sum + video.counts[species.code], 0);
+    const earlier = page.has_reference
+      ? `J${page.videos.reduce((sum, video) => sum + video.reference[species.code], 0)}`
+      : '';
+    return el('td', { class: 'coverage-cell', title: `${species.name}, all videos in this folder.` }, [
+      el('span', { class: 'coverage-count', text: String(count) }),
+      el('span', { class: 'coverage-reference', text: earlier }),
+    ]);
+  });
+  const finished = page.videos.filter((video) => video.watched.percent === 100).length;
+  const table = el('table', { class: 'coverage-table' }, [
+    el('thead', {}, [el('tr', {}, [
+      el('th', { text: 'Video', attrs: { scope: 'col' } }),
+      ...headers,
+      el('th', { text: 'Watched', attrs: { scope: 'col' } }),
+      el('th', { text: 'Review', attrs: { scope: 'col' } }),
+    ])]),
+    el('tbody', {}, page.videos.map((video) => coverageRow(page, video))),
+    el('tfoot', {}, [el('tr', {}, [
+      el('th', { text: 'All', attrs: { scope: 'row' } }),
+      ...totals,
+      el('td', { class: 'coverage-watched', text: `${finished}/${page.videos.length}`, title: 'Videos fully watched.' }),
+      el('td', { class: 'coverage-number', text: String(page.videos.reduce((sum, video) => sum + video.unlabeled, 0)) }),
+    ])]),
+  ]);
+  const legend = page.has_reference
+    ? 'J: January count. Amber: January logged it, nothing tagged. none: fully watched, none tagged.'
+    : 'none: fully watched, none tagged.';
+  dom.coverageGrid.replaceChildren(table, el('p', { class: 'help-note', text: legend }));
 }
 
 /**
@@ -3847,7 +4473,21 @@ function onKeyDown(event) {
     event.preventDefault();
     return;
   }
-  if (key === 'Escape' && !dom.guide.hidden) {
+  if (key === 'Escape' && !dom.exportPicker.hidden) {
+    toggleExportPicker(false);
+    event.preventDefault();
+    return;
+  }
+  // Space and the arrow keys belong to a checkbox of the export picker.
+  if (dom.exportPicker.contains(event.target)) {
+    return;
+  }
+  if (key === 'Escape' && !dom.coverage.hidden) {
+    toggleCoverage(false);
+    return true;
+  }
+  // A docked guide stays put, so Escape still cancels the mark on screen.
+  if (key === 'Escape' && !dom.guide.hidden && document.body.dataset.guideDock !== 'docked') {
     toggleGuide(false);
     event.preventDefault();
     return;
@@ -3917,8 +4557,10 @@ function onTextFieldEnter(field, shift, repeat) {
   const marking = state.mode === 'marking';
   if (field === dom.filter && state.filterQuery.trim() !== '') {
     const code = state.matches[state.matchIndex];
-    if (!code) {
-      toast(`No species matches "${state.filterQuery.trim()}".`, 'error', TOAST_MS);
+    if (!code && !repeat) {
+      addTaxon(state.filterQuery).then(updateMatches);
+    } else if (!code) {
+      return;
     } else if (marking && !repeat) {
       pickSpecies(code, shift);
     } else if (!marking) {
@@ -3979,7 +4621,14 @@ function onMarkingKey(event, key) {
   const open = wheel.snapshot();
   const query = open ? open.query : '';
   if (key === 'Enter') {
-    if (!event.repeat) {
+    if (!event.repeat && query.trim() && filterSpecies(state.species, query).length === 0) {
+      const mark = state.pending;
+      addTaxon(query).then((code) => {
+        if (code && wheel.isOpen() && state.pending === mark) {
+          pickSpecies(code, event.shiftKey);
+        }
+      });
+    } else if (!event.repeat) {
       wheel.pickHighlighted(event.shiftKey);
     }
     return true;
@@ -4132,7 +4781,7 @@ function onScreeningKey(event, key) {
   }
   const letter = key.length === 1 ? key.toLowerCase() : '';
   if (event.repeat) {
-    return ['g', 'z', 'd', 'n', 'i', 'f', 'p'].includes(letter);
+    return ['g', 'z', 'n', 'i', 'c', 'f', 'p'].includes(letter);
   }
   if (letter === 'g') {
     setGrid(!state.grid);
@@ -4142,16 +4791,16 @@ function onScreeningKey(event, key) {
     undoLastSighting();
     return true;
   }
-  if (letter === 'd') {
-    toggleDone();
-    return true;
-  }
   if (letter === 'n') {
     openNextVideo();
     return true;
   }
   if (letter === 'i') {
     toggleGuide();
+    return true;
+  }
+  if (letter === 'c') {
+    setCompare();
     return true;
   }
   if (letter === 'f') {
@@ -4194,6 +4843,17 @@ function wireEvents() {
   });
   window.addEventListener('blur', abandonDrag);
   window.addEventListener('pagehide', savePosition);
+  window.addEventListener('pagehide', saveWatchedOnExit);
+  new ResizeObserver(() => {
+    placeToasts();
+    relayoutWheel();
+    fitCompareRows();
+  }).observe(dom.stage);
+  window.addEventListener('resize', () => {
+    applyGuideDock();
+    panes.refit();
+    fitCompareColumn();
+  });
   window.addEventListener('beforeunload', onBeforeUnload);
 
   dom.breadcrumb.addEventListener('click', onFolderClick);
@@ -4242,6 +4902,15 @@ function wireEvents() {
   }
   dom.video.addEventListener('emptied', renderMarkBar);
   dom.video.addEventListener('pause', savePosition);
+  dom.video.addEventListener('seeking', () => runtime.watch.breakRun());
+  for (const name of ['pause', 'ended']) {
+    dom.video.addEventListener(name, () => {
+      // The last reading came a moment before the stop; this one closes that stretch.
+      runtime.watch.advance(dom.video.currentTime, pictureInView());
+      runtime.watch.breakRun();
+      saveWatched();
+    });
+  }
 
   dom.play.addEventListener('click', togglePlay);
   dom.scrub.addEventListener('pointerdown', () => {
@@ -4255,7 +4924,6 @@ function wireEvents() {
   dom.slower.addEventListener('click', () => setSpeed(stepSpeed(state.speed, -1)));
   dom.faster.addEventListener('click', () => setSpeed(stepSpeed(state.speed, 1)));
   dom.grid.addEventListener('click', () => setGrid(!state.grid));
-  dom.done.addEventListener('click', toggleDone);
   dom.next.addEventListener('click', openNextVideo);
   dom.fullscreen.addEventListener('click', toggleFullscreen);
   dom.deckToggle.addEventListener('click', () => setDeck(!state.deckShown));
@@ -4287,7 +4955,29 @@ function wireEvents() {
     upperCaseAsTyped(dom.annotator);
     dom.annotator.removeAttribute('aria-invalid');
   });
-  dom.exportButton.addEventListener('click', exportPackage);
+  dom.exportButton.addEventListener('click', () => toggleExportPicker());
+  dom.exportClose.addEventListener('click', () => toggleExportPicker(false));
+  dom.exportGo.addEventListener('click', startVideoExport);
+  for (const list of [dom.pins, dom.tallyRows, dom.matches, dom.sightings]) {
+    list.addEventListener('mouseover', onSpeciesHover);
+  }
+  dom.guideCompare.addEventListener('click', () => setCompare());
+  dom.comparePhases.addEventListener('click', (event) => {
+    const chip = event.target.closest('.compare-phase');
+    if (chip) {
+      const on = chip.getAttribute('aria-pressed') !== 'true';
+      chip.setAttribute('aria-pressed', String(on));
+      if (on) {
+        guide.phases.add(chip.dataset.tier);
+      } else {
+        guide.phases.delete(chip.dataset.tier);
+      }
+      saveCompare();
+      renderGuide();
+    }
+  });
+  dom.coverageToggle.addEventListener('click', () => toggleCoverage());
+  dom.coverageClose.addEventListener('click', () => toggleCoverage(false));
   dom.helpToggle.addEventListener('click', () => toggleHelp());
   dom.helpClose.addEventListener('click', () => toggleHelp(false));
   dom.guideToggle.addEventListener('click', () => toggleGuide());
@@ -4309,12 +4999,17 @@ function keepFilterFocus(event) {
 
 /** Read the remembered grid and speed choices from localStorage. */
 function restorePreferences() {
-  state.grid = storageGet(STORAGE.grid) !== '0';
+  state.grid = storageGet(STORAGE.grid) === '1';
   dom.grid.setAttribute('aria-pressed', String(state.grid));
   const speed = Number(storageGet(STORAGE.speed));
   setSpeed(SPEEDS.includes(speed) ? speed : DEFAULT_SPEED);
   setDeck(storageGet(STORAGE.deck) === '1');
   setGuideDock(storageGet(STORAGE.guideDock) !== '0');
+  panes = createPanes({
+    load: () => storageGet(STORAGE.panes),
+    save: (text) => storageSet(STORAGE.panes, text),
+  }, fitCompareColumn);
+  restoreCompare();
 }
 
 /**
@@ -4333,7 +5028,6 @@ async function start() {
   renderMarkBar();
   renderSightings();
   renderToLabel();
-  renderDone();
   renderTransport();
 
   if (!(await joinRun())) {
@@ -4349,6 +5043,20 @@ async function start() {
       state.catalogError && first !== ROOT_PREFIX ? loadCatalog(ROOT_PREFIX) : undefined
     )),
   ]);
+  if (roomForGuide()) {
+    toggleGuide(true);
+  }
+  runtime.exportTitle = dom.exportButton.title;
+  // A reload during a video export picks its progress back up.
+  request('GET', '/api/export/videos').then((status) => {
+    if (status.state === 'running') {
+      runtime.videoExportWatched = true;
+      runtime.videoExportRun = status.run;
+      followVideoExport(status);
+    }
+  }).catch(() => {
+    // The button still works; its next use reports any problem.
+  });
 }
 
 const scrubber = createScrubber(dom.video);

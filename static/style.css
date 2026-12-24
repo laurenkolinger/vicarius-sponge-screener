@@ -1,4 +1,4 @@
-/* Sponge Screener: a dark, neutral frame around underwater video.
+/* Sponge Lab: a dark, neutral frame around underwater video.
    The grays carry no hue, so the chrome never tints how the water and the
    sponges read. Magenta belongs to the mark and to the species chosen for it,
    and the Later amber belongs to points saved without a species. */
@@ -35,7 +35,11 @@
   --wheel-slice-empty: rgba(16, 18, 22, 0.5);
   --wheel-line: rgba(255, 255, 255, 0.24);
   --wheel-lit: rgba(255, 43, 214, 0.85);
-  --wheel-match: rgba(92, 18, 80, 0.86);
+  --wheel-match: rgba(70, 70, 70, 0.86);
+  --wheel-phase-1: rgba(22, 92, 56, 0.84);
+  --wheel-phase-1-lit: rgba(109, 220, 155, 0.95);
+  --wheel-phase-2: rgba(128, 18, 106, 0.84);
+  --wheel-phase-3-lit: rgba(200, 200, 200, 0.95);
   --wheel-hub-ring: rgba(255, 255, 255, 0.75);
   --wheel-delete: #ff4a4a;
   --wheel-chip: rgba(16, 18, 22, 0.92);
@@ -309,13 +313,10 @@ kbd {
   flex: none;
 }
 
-/* The brand mark is the marker itself: a magenta ring with a white outline. */
-.brand-mark {
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  border: 3px solid var(--mark);
-  box-shadow: 0 0 0 1.5px #ffffff, inset 0 0 0 1.5px #ffffff;
+.brand-seal {
+  display: block;
+  width: 32px;
+  height: 32px;
 }
 
 .brand-name {
@@ -382,6 +383,7 @@ body[data-run="none"] .panel.log {
 /* ------------------------------------------------------------ workspace */
 
 .workspace {
+  position: relative;
   display: grid;
   grid-template-columns: var(--left) minmax(0, 1fr) var(--right);
   min-height: 0;
@@ -580,8 +582,18 @@ body[data-run="none"] .panel.log {
   white-space: nowrap;
 }
 
-.video-later {
-  color: var(--later);
+.match-add {
+  width: 100%;
+}
+
+.match-was {
+  color: var(--amber);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.video-progress {
+  color: var(--text-2);
   font-size: 13px;
   white-space: nowrap;
 }
@@ -638,6 +650,7 @@ body[data-run="none"] .panel.log {
 /* The theater is what full screen shows: the stage over the transport row, with the
    wheel, the toasts, and the cards floating inside it. */
 .theater {
+  position: relative;
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
@@ -912,6 +925,44 @@ body[data-mode="marking"] .deck {
   font-style: normal;
 }
 
+/* Key color follows the species: green for guide Part 1, pink for Part 2, gray for the rest. */
+.pin-slot[data-tier="original"] {
+  --pin-color: var(--green);
+  --pin-soft: var(--green-soft);
+}
+
+.pin-slot[data-tier="added"] {
+  --pin-color: var(--mark);
+  --pin-soft: var(--mark-soft);
+}
+
+.pin-slot[data-tier="original"] .pin-choose,
+.pin-slot[data-tier="added"] .pin-choose {
+  border-color: var(--pin-color);
+  background: var(--pin-soft);
+}
+
+.pin-slot[data-tier="original"] .pin-choose:hover,
+.pin-slot[data-tier="added"] .pin-choose:hover {
+  filter: brightness(1.3);
+}
+
+.pin-slot[data-tier="original"] .pin-key,
+.pin-slot[data-tier="added"] .pin-key {
+  border-color: var(--pin-color);
+  color: var(--pin-color);
+}
+
+.pin-slot[data-tier="original"] .pin-code,
+.pin-slot[data-tier="added"] .pin-code {
+  color: var(--pin-color);
+}
+
+.pin-slot[data-tier="original"] .pin-name,
+.pin-slot[data-tier="added"] .pin-name {
+  color: var(--text-2);
+}
+
 body[data-mode="marking"] .pin-key,
 body[data-mode="marking"] .pin-code {
   color: var(--text);
@@ -1096,6 +1147,7 @@ body[data-mode="marking"] .mark-summary {
 /* ------------------------------------------------------------ right panel */
 
 .log-section {
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -1106,13 +1158,13 @@ body[data-mode="marking"] .mark-summary {
 }
 
 .log-later {
-  flex: 0 1 auto;
-  max-height: 32%;
+  flex: var(--review-flex, 0 1 auto);
+  max-height: var(--review-max, 32%);
   border-top: 1px solid var(--line);
 }
 
 .log-tally {
-  flex: 1 1 48%;
+  flex: var(--tally-flex, 1 1 48%);
   border-top: 1px solid var(--line);
 }
 
@@ -1305,6 +1357,14 @@ body[data-mode="marking"] .mark-summary {
   border-color: transparent;
 }
 
+.tally tr[data-tier="original"] .tally-code {
+  color: var(--green);
+}
+
+.tally tr[data-tier="added"] .tally-code {
+  color: var(--mark);
+}
+
 .tally tr[data-under="1"] td {
   background: rgba(243, 183, 63, 0.05);
 }
@@ -1374,6 +1434,7 @@ body[data-mode="marking"] .mark-summary {
 }
 
 .toast:has(.toast-action) {
+  pointer-events: auto;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -1408,6 +1469,145 @@ body[data-mode="marking"] .mark-summary {
   border-radius: 10px;
   background: #1b1b1b;
   box-shadow: 0 16px 48px rgba(0, 0, 0, 0.65);
+}
+
+.export-picker {
+  width: min(360px, calc(100vw - 24px));
+}
+
+.export-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0 4px 24px;
+  cursor: pointer;
+}
+
+.export-site {
+  padding-left: 0;
+  margin-top: 8px;
+  font-weight: 600;
+}
+
+.export-counts {
+  margin-left: auto;
+  color: var(--text-2);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.export-go {
+  width: 100%;
+  margin-top: 12px;
+}
+
+.coverage {
+  width: min(900px, calc(100vw - 24px));
+}
+
+.coverage-folder {
+  margin-left: 8px;
+  color: var(--text-3);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.coverage-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.coverage-table th,
+.coverage-table td {
+  padding: 5px 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-2);
+  font-weight: 400;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.coverage-table thead th {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.coverage-table tbody th,
+.coverage-table tfoot th {
+  text-align: left;
+}
+
+.coverage-table tfoot th,
+.coverage-table tfoot td {
+  border-top: 1px solid var(--line-strong);
+  border-bottom: 0;
+  color: var(--text);
+}
+
+.coverage-table .coverage-species {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.coverage-table .coverage-species[data-tier="original"] {
+  color: var(--green);
+}
+
+.coverage-table .coverage-species[data-tier="added"] {
+  color: var(--mark);
+}
+
+.coverage-open {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.coverage-open:hover {
+  text-decoration: underline;
+}
+
+.coverage-count {
+  font-family: var(--font-mono);
+  font-weight: 700;
+}
+
+.coverage-reference {
+  margin-left: 4px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.coverage-cell[data-state="open"] .coverage-count {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.coverage-cell[data-state="tagged"] .coverage-count {
+  color: var(--text);
+}
+
+.coverage-table .coverage-cell[data-state="missing"] {
+  background: var(--amber-soft);
+}
+
+.coverage-cell[data-state="missing"] .coverage-count {
+  color: var(--amber);
+}
+
+.coverage-cell[data-state="absent"] .coverage-count {
+  color: var(--text-2);
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.coverage-table .coverage-watched[data-complete="true"] {
+  color: var(--green);
 }
 
 .help-head {
@@ -1473,6 +1673,238 @@ body[data-mode="marking"] .mark-summary {
   }
 }
 
+/* A handle sits on the edge between two panes and shows a line under the pointer. */
+.pane-handle {
+  position: absolute;
+  z-index: 30;
+  touch-action: none;
+}
+
+.pane-handle::after {
+  content: "";
+  position: absolute;
+  background: transparent;
+  transition: background-color 80ms;
+}
+
+.pane-handle:hover::after,
+.pane-handle:focus-visible::after,
+body[data-resizing] .pane-handle::after {
+  background: var(--focus);
+}
+
+.pane-handle:focus-visible {
+  outline: none;
+}
+
+.pane-handle-x {
+  top: 0;
+  bottom: 0;
+  width: 9px;
+  cursor: col-resize;
+}
+
+.pane-handle-x::after {
+  top: 0;
+  bottom: 0;
+  left: 3px;
+  width: 3px;
+}
+
+.pane-handle-y {
+  top: -4px;
+  right: 0;
+  left: 0;
+  height: 9px;
+  cursor: row-resize;
+}
+
+.pane-handle-y::after {
+  top: 3px;
+  right: 0;
+  left: 0;
+  height: 3px;
+}
+
+#pane-left {
+  left: calc(var(--left) - 5px);
+}
+
+#pane-right {
+  right: calc(var(--right) - 4px);
+}
+
+#pane-guide {
+  right: calc(var(--guide-dock-width) - 4px);
+  display: none;
+}
+
+body[data-guide-dock="docked"] .theater:has(> #guide:not([hidden])) > #pane-guide {
+  display: block;
+}
+
+body[data-resizing="x"] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+body[data-resizing="y"] {
+  cursor: row-resize;
+  user-select: none;
+}
+
+@media (max-width: 700px) {
+  .pane-handle {
+    display: none;
+  }
+}
+
+/* The compare view: one photo of each species, side by side. */
+.compare-phases {
+  display: none;
+  gap: 6px;
+  padding-bottom: 8px;
+}
+
+.compare-phase {
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-2);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.compare-phase[aria-pressed="false"] {
+  background: transparent;
+  color: var(--text-3);
+}
+
+.compare-phase[aria-pressed="false"]::before {
+  opacity: 0.3;
+}
+
+#guide[data-view="compare"] .compare-phases {
+  display: flex;
+}
+
+#guide[data-view="compare"] .guide-pick,
+#guide[data-view="compare"] .guide-notice,
+#guide[data-view="compare"] .guide-text {
+  display: none;
+}
+
+#guide[data-view="compare"] .guide-images {
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  grid-auto-rows: var(--compare-row, 170px);
+}
+
+.compare-tile {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 2px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--bg-2);
+  overflow: hidden;
+}
+
+.compare-tile[data-tier="original"] {
+  border-color: var(--green);
+}
+
+.compare-tile[data-tier="added"] {
+  border-color: var(--mark);
+}
+
+.compare-tile[data-current="true"] {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.compare-photo {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg-0);
+  cursor: zoom-in;
+}
+
+.compare-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.compare-none {
+  display: grid;
+  flex: 1 1 auto;
+  place-items: center;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.compare-name {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 4px 7px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  font-style: italic;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.compare-code {
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-style: normal;
+  font-weight: 700;
+}
+
+.compare-tile[data-tier="original"] .compare-code {
+  color: var(--green);
+}
+
+.compare-tile[data-tier="added"] .compare-code {
+  color: var(--mark);
+}
+
+.guide-image {
+  position: relative;
+}
+
+.guide-star {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(16, 18, 22, 0.78);
+  color: #ffffff;
+  font-size: 16px;
+  line-height: 26px;
+  cursor: pointer;
+}
+
+.guide-star[aria-pressed="true"] {
+  color: var(--later);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .toast,
   .wheel {
@@ -1520,6 +1952,8 @@ body[data-guide-dock="docked"] .theater:has(> #guide:not([hidden])) > .transport
 
 body[data-guide-dock="docked"] #guide {
   position: static;
+  /* A grid item honors z-index even when static, which would put it over the pane handles. */
+  z-index: auto;
   grid-column: 2;
   grid-row: 1 / span 2;
   width: auto;
@@ -1572,6 +2006,15 @@ body[data-guide-dock="docked"] #guide-dock {
   color: var(--text-3);
   font-size: 13px;
   white-space: nowrap;
+}
+
+.guide-notice {
+  margin: 0 0 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 13px;
 }
 
 .guide-text {
@@ -1665,6 +2108,52 @@ body[data-guide-dock="docked"] #guide-dock {
 
 /* A viewport-sized layer inside the theater; only the wheel's own shapes take the pointer,
    so a click beside the wheel still reaches the picture. */
+.phase-legend {
+  display: flex;
+  gap: 12px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.phase-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.phase-chip::before {
+  content: "";
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  background: var(--text-3);
+}
+
+.phase-chip[data-tier="original"]::before {
+  background: var(--green);
+}
+
+.phase-chip[data-tier="added"]::before {
+  background: var(--mark);
+}
+
+.deck-legend {
+  margin-bottom: 6px;
+}
+
+.wheel-legend {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  flex-direction: column;
+  gap: 3px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(16, 18, 22, 0.88);
+  font-size: 11px;
+}
+
 .wheel-layer {
   position: fixed;
   inset: 0;
@@ -1773,7 +2262,23 @@ body[data-guide-dock="docked"] #guide-dock {
   opacity: 1;
 }
 
+.wheel-slice[data-tier="original"] .wheel-wedge {
+  fill: var(--wheel-phase-1);
+}
+
+.wheel-slice[data-tier="added"] .wheel-wedge {
+  fill: var(--wheel-phase-2);
+}
+
 .wheel-slice[data-lit="true"] .wheel-wedge {
+  fill: var(--wheel-phase-3-lit);
+}
+
+.wheel-slice[data-lit="true"][data-tier="original"] .wheel-wedge {
+  fill: var(--wheel-phase-1-lit);
+}
+
+.wheel-slice[data-lit="true"][data-tier="added"] .wheel-wedge {
   fill: var(--wheel-lit);
 }
 
