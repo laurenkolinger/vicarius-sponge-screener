@@ -3736,7 +3736,10 @@ function exportRow(name, counts, choice, onChange, rowClass) {
   box.checked = choice === 'all';
   box.indeterminate = choice === 'some';
   box.addEventListener('change', () => onChange(box.checked));
-  return el('label', { class: rowClass }, [box, el('span', { text: name }), el('span', { class: 'export-counts', text: counts })]);
+  return el('label', {
+    class: rowClass,
+    title: `Tick ${name} to put it in the export, or untick it to leave it out. Sponge Screener remembers what is unticked in this browser.`,
+  }, [box, el('span', { text: name }), el('span', { class: 'export-counts', text: counts })]);
 }
 
 /** Draw the picker from the videos on offer and the ones left out. */
