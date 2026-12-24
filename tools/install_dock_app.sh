@@ -50,9 +50,9 @@ healthy() { curl -s -m 2 "$URL/api/health" | grep -q '"ok": true'; }
 # The process listening on the screener port, or nothing.
 server_pid() { lsof -t -nP -iTCP:"$PORT" -sTCP:LISTEN 2>/dev/null | head -1; }
 
-# Newest modification time, in epoch seconds, of the code and config the server loads at start.
+# Newest modification time, in epoch seconds, of the code, config and module.yaml (the version) the server loads at start.
 code_mtime() {
-  find "$PROJECT/screener.py" "$PROJECT/screener" "$PROJECT/config" -type f \( -name '*.py' -o -name '*.csv' \) \
+  find "$PROJECT/screener.py" "$PROJECT/screener" "$PROJECT/config" "$PROJECT/module.yaml" -type f \( -name '*.py' -o -name '*.csv' -o -name module.yaml \) \
     -exec stat -f %m {} + 2>/dev/null | sort -n | tail -1
 }
 
