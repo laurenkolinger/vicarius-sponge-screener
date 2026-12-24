@@ -49,8 +49,8 @@ Each item restates a rule from the `Modules` section of `/mnt/rip/vicarius_drive
 ## Tests
 
 - `/usr/bin/python3 tests/test_house_rules.py` from this clone scans every Markdown file for em and en dashes, the banned verb and its forms, and emoji, skipping backtick code spans and fenced code blocks. It prints `PASS` or the offending `file:line` list and exits 1. It runs before every commit that touches prose. A bare `python3` on this box can resolve to an unrelated project's virtual environment rather than the system interpreter, so name `/usr/bin/python3` (or this clone's own `env/bin/python` once created) explicitly rather than relying on `PATH`.
-- Python suite: `env/bin/python -m pytest tests -q -m "not live and not e2e"` from the clone root (`env/` is built with `/usr/bin/python3 -m venv env` and `env/bin/pip install -r requirements.txt`). The `e2e` marker drives headless Chrome against a fake bucket and needs Node 22 or newer; the `live` marker reads the real public bucket and is run by hand only.
-- Page logic: `node --test tests/test_geometry.mjs tests/test_track_math.mjs tests/test_scrub.mjs tests/test_wheel.mjs tests/test_vicarius_run.mjs`.
+- Python suite: `env/bin/python -m pytest tests -q -m "not live and not e2e"` from the clone root (`env/` is built with `/usr/bin/python3 -m venv env` and `env/bin/pip install -r requirements.txt`). The `e2e` marker drives headless Chrome against a fake bucket and needs Node 20.10 or newer (`SCREENER_E2E_NODE` names one when the `node` on the path is older); the `live` marker reads the real public bucket and is run by hand only.
+- Page logic: `node --test tests/test_geometry.mjs tests/test_track_math.mjs tests/test_scrub.mjs tests/test_wheel.mjs tests/test_vicarius_run.mjs tests/test_panes.mjs tests/test_coverage.mjs tests/test_export_picker.mjs`.
 - `tests/test_track_worker.py` runs the tracking worker under `.venv-track/bin/python` (OpenCV and numpy) and skips with a message when that environment is missing.
 - No test reaches the real bucket, port 8770 or port 5098: every server test binds port 0 with temporary data and cache folders and a fake bucket.
 

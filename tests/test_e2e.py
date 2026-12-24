@@ -7,7 +7,12 @@ A node script (``tests/e2e/cdp_driver.mjs``) drives one scenario per test with
 real mouse and key events and prints one JSON line of what the page showed. The
 test asserts on that line and then checks observations.csv, the image folders,
 and the HTTP routes itself, so the page and the files are compared as two
-separate witnesses. Screenshots land in ``tests/e2e/out/``.
+separate witnesses. Screenshots and downloads go to ``tests/e2e/out/``, or to the
+folder in SCREENER_E2E_OUT_DIR (a read-only checkout needs one under /tmp).
+
+Chrome is the macOS app, or ``/usr/bin/google-chrome`` on Linux. The driver needs
+a node with the WebSocket client (20.10 or newer); SCREENER_E2E_NODE names one
+when the node on PATH is older.
 
 Run with ``python3 -m pytest tests -q -m e2e``. The default suite
 (``-m "not live and not e2e"``) skips this module. Set ``E2E_VERBOSE=1`` and add
@@ -44,9 +49,21 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 CONFIG_DIR = PROJECT_ROOT / "config"
 STATIC_DIR = PROJECT_ROOT / "static"
 DRIVER = PROJECT_ROOT / "tests" / "e2e" / "cdp_driver.mjs"
-OUT_DIR = PROJECT_ROOT / "tests" / "e2e" / "out"
-CHROME_BINARY = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+OUT_DIR_ENV = "SCREENER_E2E_OUT_DIR"
+OUT_DIR = Path(os.environ.get(OUT_DIR_ENV) or PROJECT_ROOT / "tests" / "e2e" / "out")
+# The first Chrome found: the macOS app, then the Linux package.
+CHROME_CANDIDATES = (
+    Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    Path("/usr/bin/google-chrome"),
+)
+CHROME_BINARY = next((path for path in CHROME_CANDIDATES if path.is_file()), CHROME_CANDIDATES[0])
+# Linux Chrome draws in software, so a test never takes a graphics card.
+CHROME_PLATFORM_FLAGS = ("--disable-gpu",) if CHROME_BINARY == CHROME_CANDIDATES[1] else ()
 HOMEBREW_BIN = Path("/opt/homebrew/bin")
+NODE_ENV = "SCREENER_E2E_NODE"
+# Exits 0 only on a node whose --experimental-websocket flag gives the WebSocket client.
+NODE_WEBSOCKET_PROBE = "process.exit(typeof WebSocket === 'function' ? 0 : 1)"
+NODE_PROBE_SECONDS = 20
 
 ROOT = "TCRMP_video_ondeck/"
 FOLDER_2024 = ROOT + "2024Annual/"
@@ -113,14 +130,35 @@ def tools() -> Dict[str, str]:
     Returns:
         ``{"ffmpeg": path, "node": path}``.
     """
-    ffmpeg, node = _find_tool("ffmpeg"), _find_tool("node")
+    ffmpeg, node = _find_tool("ffmpeg"), os.environ.get(NODE_ENV) or _find_tool("node")
     if ffmpeg is None:
         pytest.skip("ffmpeg is not installed (brew install ffmpeg); the end-to-end tests make their test clips with it")
     if node is None:
         pytest.skip("node is not installed; the end-to-end driver is a node script")
+    if not _node_has_websocket(node):
+        pytest.skip("%s has no WebSocket client (node 20.10 or newer needed); name one in %s" % (node, NODE_ENV))
     if not CHROME_BINARY.is_file():
-        pytest.skip("Google Chrome is not installed at %s" % CHROME_BINARY)
+        pytest.skip("Google Chrome is not installed at %s" % " or ".join(str(path) for path in CHROME_CANDIDATES))
     return {"ffmpeg": ffmpeg, "node": node}
+
+
+def _node_has_websocket(node: str) -> bool:
+    """Say whether a node gives the driver its WebSocket client.
+
+    Args:
+        node: The node program.
+
+    Returns:
+        True when ``node --experimental-websocket`` defines WebSocket.
+    """
+    try:
+        probe = subprocess.run(
+            [node, "--experimental-websocket", "-e", NODE_WEBSOCKET_PROBE],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=NODE_PROBE_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return probe.returncode == 0
 
 
 @pytest.fixture(scope="module")
@@ -186,7 +224,7 @@ class HeadlessChrome:
         self._found = threading.Event()
         self.process = subprocess.Popen(
             [
-                str(CHROME_BINARY), "--headless=new", "--remote-debugging-port=0", "--user-data-dir=%s" % profile,
+                str(CHROME_BINARY), *CHROME_PLATFORM_FLAGS, "--headless=new", "--remote-debugging-port=0", "--user-data-dir=%s" % profile,
                 "--window-size=1280,800", "--autoplay-policy=no-user-gesture-required", "--no-first-run",
                 "--no-default-browser-check", "--disable-background-timer-throttling",
                 "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "about:blank",

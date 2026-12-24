@@ -28,6 +28,8 @@ const NOTICE_LOOK_MS = 700;
 const STILL_MS = 400;
 const POLL_MS = 50;
 const DEFAULT_WAIT_MS = 30000;
+// What Chrome answers an evaluate that meets a page being replaced by a reload.
+const NAVIGATION_ERROR = /Inspected target navigated or closed|Cannot find context with specified id|Execution context was destroyed/;
 const VIDEO_WAIT_MS = 90000;
 const WHEEL_SETTLE_MS = 200;
 const FLASH_LOOK_MS = 150;
@@ -341,13 +343,23 @@ class Session {
    * @param {string} expression Page code that is truthy when the wait is over.
    * @param {string} what What is awaited, for the timeout message.
    * @param {number} [timeoutMs] The deadline.
+   * @param {boolean} [acrossNavigation] True polls again when an evaluate meets the page
+   *   being replaced, as it can while a reload runs.
    * @returns {Promise<void>} Settles when the condition holds.
    * @throws {Error} Naming what was awaited when the deadline passes.
    */
-  async waitFor(expression, what, timeoutMs = DEFAULT_WAIT_MS) {
+  async waitFor(expression, what, timeoutMs = DEFAULT_WAIT_MS, acrossNavigation = false) {
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      if (await this.evaluate(`Boolean(${expression})`)) {
+      let done = false;
+      try {
+        done = await this.evaluate(`Boolean(${expression})`);
+      } catch (error) {
+        if (!acrossNavigation || !NAVIGATION_ERROR.test(error.message)) {
+          throw error;
+        }
+      }
+      if (done) {
         return;
       }
       if (Date.now() > deadline) {
@@ -495,7 +507,7 @@ async function loadApp(s) {
 async function reloadApp(s, what) {
   await s.evaluate('window.__beforeReload = true');
   await s.call('Page.reload');
-  await s.waitFor(`!window.__beforeReload && document.readyState === 'complete' && ${S} && ${S}.state.species.length > 0`, what);
+  await s.waitFor(`!window.__beforeReload && document.readyState === 'complete' && ${S} && ${S}.state.species.length > 0`, what, DEFAULT_WAIT_MS, true);
 }
 
 /**
@@ -981,6 +993,10 @@ const SCENARIOS = {
     const [later] = await waitRows(s, 1);
     s.fact('laterRow', later);
     await s.waitFor(`document.querySelector('#to-label .to-label-item[data-id="${later.ID}"]')`, 'the Later point in the To label list');
+    await s.waitFor(
+      `(() => { const image = document.querySelector('#to-label .to-label-item[data-id="${later.ID}"] .sighting-thumb'); return image && image.complete && image.naturalWidth > 0; })()`,
+      'the thumbnail of the Later point to load',
+    );
     s.fact('toLabelThumbBefore', await s.evaluate(`(() => { const image = document.querySelector('#to-label .to-label-item[data-id="${later.ID}"] .sighting-thumb'); return { src: image.getAttribute('src'), loaded: image.complete && image.naturalWidth > 0 }; })()`));
     s.step('switch to the 2024 video');
     await openVideo(s, config, config.key2024);
