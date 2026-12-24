@@ -216,7 +216,7 @@ No test reaches the real bucket, port 8770 or port 5098.
 
 ## Provenance and links
 
-- Repository: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener). Agent rules for this clone: [CLAUDE.md](CLAUDE.md); glossary: [CONTEXT.md](CONTEXT.md); decision records: [docs/adr/](docs/adr/).
+- Repository: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener). Developer rules for this clone: [`CLAUDE.md`](CLAUDE.md); glossary: [CONTEXT.md](CONTEXT.md); decision records: [docs/adr/](docs/adr/).
 - Designs and plans: [docs/superpowers/specs/](docs/superpowers/specs/) and [docs/superpowers/plans/](docs/superpowers/plans/).
 - Module contract: [module.yaml](module.yaml). Descriptors: `sponge_screener_observations`, `sponge_screener_images`, `sponge_screener_videos_screened`, `sponge_screener_tracks`, `sponge_screener_export` under `vicarius/_METADATA/dictionary/datasets/`.
 - Related modules: VISTA (`video_count`) counts animals in video with a detection model; VEGA (`reef_point_seg`) trains the lab's models.
