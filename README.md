@@ -2,7 +2,7 @@
 
 Sponge Screener lets a person build sponge ground truth from TCRMP transect video, one click and one species pick per sighting.
 
-- Tags: TCRMP, AI (working tags) | Version: 1.2.0 | Status: draft VICARIUS module | Owner: Lauren K Olinger
+- Tags: TCRMP, AI (working tags) | Version: 1.3.0 | Status: draft VICARIUS module | Owner: Lauren K Olinger
 - Repo: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener) (public) | Related studies: none yet
 
 ## What it does and why it exists
@@ -141,6 +141,8 @@ The full-screen button in the transport row and the F key fill the screen with t
 - Video: [screener/relay.py](screener/relay.py) fetches 4 MB chunks from the bucket with 16 workers and 24 chunks of read-ahead (one connection from St. Thomas to us-west-2 gives 11 to 20 Mbps, and the 2024 videos run at 52 Mbps), caches them, and serves byte ranges to the page. [screener/convert.py](screener/convert.py) converts archive formats with FFmpeg (VideoToolbox on a Mac, libx264 elsewhere). [screener/s3catalog.py](screener/s3catalog.py) lists the bucket, reuses a listing for up to a day, and falls back to the saved listing when the bucket cannot be reached.
 - Data: [screener/store.py](screener/store.py) writes `observations.csv`, `videos_screened.csv`, frames, crops and tracks under an exclusive lock on `.lock`; [screener/export.py](screener/export.py) writes the package and checks that every image arrived.
 - Tracking: [screener/tracking.py](screener/tracking.py) queues one job per sighting and runs [screener/track_worker.py](screener/track_worker.py) under `.venv-track/bin/python`. The worker decodes from 12 s before to 15 s after the sighting with FFmpeg at 15 frames per second and 640 px wide, and follows the sponge with OpenCV's CSRT tracker forward and backward. A point is followed as a square 12 percent of the frame height; a box as its box. A direction ends near the frame edge (2 percent), after 3 lost frames in a row or a likeness score under 0.05, or at its 12 or 15 s limit. One job on a 2024 transect video (1080p at 60 frames per second) took 2.5 to 4.5 s. Without `.venv-track`, tracking is off and marks stay where they were clicked.
+- The running code: [screener/codeinfo.py](screener/codeinfo.py) reads the version from the `version:` line of [module.yaml](module.yaml), the only place it is written, and the contract number from its `contract:` line; it reads the clone's full commit once with `git rev-parse HEAD`. `GET /api/health` answers `status`, `module`, `version`, `commit` (null outside a git checkout), `contract`, `locked` and `runs` without opening a file or running git.
+- The run's code block: the VICARIUS desktop writes a `code` block (repository, branch, commit, unsaved changes, module version, desktop commit) into each run's `project.json` when it starts the run. Sponge Screener makes no run folders of its own; its step and export writes keep that block as the desktop wrote it.
 - The page: [static/app.js](static/app.js) wires [static/geometry.js](static/geometry.js), [static/wheel.js](static/wheel.js), [static/wheel_view.js](static/wheel_view.js), [static/track_math.js](static/track_math.js), [static/scrub.js](static/scrub.js) and [static/vicarius_run.js](static/vicarius_run.js) (run and signed-in initials rules) to the DOM. No GPU is used anywhere.
 
 ## Gotchas and troubleshooting
@@ -164,7 +166,7 @@ Everything below assumes the lab server and the clone at `/mnt/rip/vicarius_driv
 3. Tracking (optional): `/usr/bin/python3 -m venv .venv-track` then `.venv-track/bin/pip install -r requirements-track.txt` (OpenCV contrib build and numpy). On a Python without ensurepip, make it with `--without-pip` and install with another pip: `<other python> -m pip --python .venv-track/bin/python install -r requirements-track.txt`.
 4. Test environment: `/usr/bin/python3 -m venv env` and `env/bin/pip install -r requirements.txt` (pytest and PyYAML), or the `--without-pip` route above with `env/bin/python`.
 5. Run: open a run from the VICARIUS desktop, or `scripts/launch_sponge_screener.sh 5098`.
-6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "version": "1.2.0", "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
+6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.3.0", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
 
 Run folder layout:
 
@@ -205,7 +207,8 @@ env/bin/python -m pytest tests -q -m live     # read-only checks against the rea
 - [tests/test_lock_gate.py](tests/test_lock_gate.py) pins the module lock: fresh reads, fail-open registries, the exact lock page, 423 for every call, and static files and health passing.
 - [tests/test_runs.py](tests/test_runs.py) pins the run rules: hostile run names, two runs never mixing, 409 without a run, `project.json` bookkeeping, and concurrent saves.
 - [tests/test_vicarius.py](tests/test_vicarius.py) covers `config/vicarius.ini`, the `--vicarius` options, the launch script, and one end-to-end run of `screener.py --vicarius`.
-- [tests/test_module_yaml.py](tests/test_module_yaml.py) keeps `module.yaml` in step with the code.
+- [tests/test_module_yaml.py](tests/test_module_yaml.py) keeps `module.yaml` in step with the code; [tests/test_codeinfo.py](tests/test_codeinfo.py) pins how the version, contract and commit are read; [tests/test_blackbox_spec.py](tests/test_blackbox_spec.py) keeps [blackbox/openapi.yaml](blackbox/openapi.yaml) true to the server's routes.
+- [blackbox/](blackbox/) is the API kit of the `vicarius-blackbox-api` skill: it starts the committed code standalone on a port the system picks, with every folder inside its own run folder and the bucket on a closed port, and checks health, the page, the species list, one refused request and the lock page. Run it from the clone with `python3 /home/bizon/.claude/skills/vicarius-blackbox-api/blackbox.py run --repo . --level smoke`.
 - [tests/test_track_worker.py](tests/test_track_worker.py) runs the tracking worker under `.venv-track/bin/python` on two clips made with FFmpeg and skips when the environment is missing.
 - The end-to-end tests start the app on a free port with temporary data, serve three short FFmpeg clips from a fake bucket, and drive the page in headless Chrome with real mouse and key events ([tests/e2e/cdp_driver.mjs](tests/e2e/cdp_driver.mjs)); their screenshots are written to `tests/e2e/out/`. Headless Chrome cannot check the Escape key lock in full screen, the full-screen layout on a real display, or trackpad swipes over the wheel; check those by hand after a change to full screen or the wheel.
 
