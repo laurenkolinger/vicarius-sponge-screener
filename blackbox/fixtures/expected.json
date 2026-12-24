@@ -1,0 +1,8 @@
+{
+  "_source": "Counted by hand from config/species.csv on 2026-12-24 16:45 AST: 38 data rows, the first ACAU (Aplysina cauliformis). The lock sentence is the one the VICARIUS rules file fixes for every locked page.",
+  "species_count": 38,
+  "first_species": {"code": "ACAU", "name": "Aplysina cauliformis"},
+  "lock_sentence": "Under development. Please come back later. Email Lauren for questions.",
+  "module": "sponge_screener",
+  "contract": 2
+}

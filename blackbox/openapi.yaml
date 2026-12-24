@@ -1,0 +1,101 @@
+openapi: 3.1.0
+info:
+  title: Sponge Screener
+  version: 1.3.0
+  description: The routes the black-box kit calls. Every POST also needs the header X-Screener with the value 1.
+servers:
+  - url: http://127.0.0.1:5098
+paths:
+  /api/health:
+    get:
+      operationId: get_health
+      tags: [health]
+      summary: The running code, the lock state and whether the server keeps run folders.
+      responses:
+        "200":
+          description: Health answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Health"}
+  /api/species:
+    get:
+      operationId: get_species
+      tags: [species]
+      summary: The species list, the pinned species, the annotator and the tally target.
+      responses:
+        "200":
+          description: Species answer.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Species"}
+        "423":
+          description: The module is locked.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+  /api/settings:
+    post:
+      operationId: post_settings
+      tags: [species]
+      summary: Save the annotator and the pins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                annotator: {type: string}
+                pins: {type: array, items: {type: string}}
+      responses:
+        "200":
+          description: The saved settings.
+          content:
+            application/json:
+              schema: {type: object}
+        "400":
+          description: A field is malformed.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+        "403":
+          description: The X-Screener header is missing.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+components:
+  schemas:
+    Health:
+      type: object
+      required: [ok, status, module, version, commit, contract, locked, runs]
+      properties:
+        ok: {type: boolean}
+        status: {type: string}
+        module: {type: string}
+        version: {type: string}
+        commit: {type: [string, "null"]}
+        contract: {type: [integer, "null"]}
+        locked: {type: boolean}
+        runs: {type: boolean}
+    Species:
+      type: object
+      required: [species, pins, annotator, tally_target]
+      properties:
+        species:
+          type: array
+          items:
+            type: object
+            required: [code, name, part]
+            properties:
+              code: {type: string}
+              name: {type: string}
+              part: {type: string}
+        pins: {type: array, items: {type: string}}
+        annotator: {type: string}
+        tally_target: {type: integer}
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+        locked: {type: boolean}

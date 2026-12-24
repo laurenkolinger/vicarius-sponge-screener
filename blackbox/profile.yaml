@@ -1,0 +1,53 @@
+# Black-box profile for Sponge Screener (sponge_screener). Read by the
+# vicarius-blackbox-api launcher (/home/bizon/.claude/skills/vicarius-blackbox-api/reference.md).
+#
+# The instance runs standalone (screener.py without --vicarius), so it keeps no
+# run folders and reads no config/vicarius.ini; every folder it writes is inside
+# the run folder ({run}):
+#   --data-dir     -> {run}/data     sightings, images and settings
+#   --cache-dir    -> {run}/cache_screener   video chunks and the bucket listing
+#   --bucket-url   -> http://127.0.0.1:9, a closed port: no test lists or streams
+#                     the real uviai bucket
+#   VICARIUS_LOCKS_PATH -> {run}/root/_METADATA/module_locks.json, a copy of the
+#                     unlocked registry; the lock test writes the locked form there
+#                     and puts the unlocked one back
+module: sponge_screener
+spec: blackbox/openapi.yaml
+tests: blackbox/tests
+fixtures: blackbox/fixtures
+
+start:
+  python: /usr/bin/python3
+  command: ["{python}", "-B", "screener.py", "--port", "{port}", "--no-browser",
+            "--data-dir", "{run}/data", "--cache-dir", "{run}/cache_screener",
+            "--bucket-url", "http://127.0.0.1:9"]
+  cwd: "{src}"
+  env:
+    VICARIUS_ROOT: "{run}/root"
+    VICARIUS_LOCKS_PATH: "{run}/root/_METADATA/module_locks.json"
+  ready: {path: /api/health, timeout_s: 60}
+
+root_skeleton:
+  - {from: "{src}/blackbox/fixtures/platform/module_locks.json", to: _METADATA/module_locks.json}
+
+setup:
+  - "{run}/root/_METADATA"
+  - "{run}/data"
+  - "{run}/cache_screener"
+
+expose:
+  BLACKBOX_LOCKS_PATH: "{run}/root/_METADATA/module_locks.json"
+
+production:
+  guard:
+    - {path: /mnt/rip/vicarius_drive/vicarius/modules/sponge_screener/inprocess, depth: 3}
+    - {path: /mnt/tear/sponge_screener, depth: 2}
+    - {path: /mnt/rip/vicarius_drive/vicarius/_METADATA/module_locks.json, depth: 0}
+  forbidden_roots:
+    - /mnt/rip/vicarius_drive
+    - /mnt/tear
+    - /mnt/rip/chain_build
+  readonly_allow:
+    - /usr/bin
+
+limits: {max_concurrent: 2, slot_wait_s: 300, test_timeout_s: 300}
