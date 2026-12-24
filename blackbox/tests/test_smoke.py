@@ -51,7 +51,7 @@ def test_main_page_answers_html(http):
     page = http.get("/", headers={"Accept": "text/html"})
     assert page.status_code == 200
     assert page.headers["Content-Type"].startswith("text/html")
-    assert "<title>Sponge Screener</title>" in page.text
+    assert "<title>Sponge Lab by VICAR</title>" in page.text, "the standalone page carries the Sponge Lab name"
 
 
 def test_species_route_lists_the_committed_species(client, expected):

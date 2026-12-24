@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Sponge Screener
-  version: 1.3.0
+  version: 1.4.0
   description: The routes the black-box kit calls. Every POST also needs the header X-Screener with the value 1.
 servers:
   - url: http://127.0.0.1:5098
@@ -90,6 +90,10 @@ components:
               code: {type: string}
               name: {type: string}
               part: {type: string}
+              name_changes:
+                type: array
+                items: {type: object}
+              exemplar: {type: [string, "null"]}
         pins: {type: array, items: {type: string}}
         annotator: {type: string}
         tally_target: {type: integer}

@@ -15,7 +15,7 @@ display_name: "Sponge Screener"   # working name, waiting for Lauren
 tags: ["TCRMP", "AI"]             # working tags, waiting for Lauren
 hidden: false
 hidden_reason: ""
-version: "1.3.0"                  # the only place the version is written; screener/codeinfo.py reads it
+version: "1.4.0"                  # the only place the version is written; screener/codeinfo.py reads it
 contract: 2
 description: "Sponge Screener builds sponge ground truth from TCRMP transect video streamed from the public uviai bucket. A person clicks a sponge and picks its species in a wheel; the screener saves a table row, the full frame and a crop, follows the sponge through the video, and exports a dated package for OnDeck AI."
 author: "Lauren K Olinger"

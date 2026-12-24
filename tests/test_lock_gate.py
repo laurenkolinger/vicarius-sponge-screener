@@ -159,7 +159,7 @@ def test_unlocked_app_serves_the_page(running, registry):
     lock(registry, False)
     answer = running.client.get("/", headers={"Accept": "text/html"})
     assert answer.status == 200
-    assert "<title>Sponge Screener</title>" in answer.text
+    assert "<title>Sponge Lab by VICAR</title>" in answer.text, "the standalone page carries the Sponge Lab name"
 
 
 def test_locked_page_request_gets_the_lock_page(running, registry):
