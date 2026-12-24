@@ -836,6 +836,17 @@ def test_a_run_code_skips_the_codes_of_the_shipped_guide(vicarius, runs_root, tm
     assert run_guide_names(vicarius, RUN_A) == {"CINA": "Cinachyra alloclada", "CINB": "Cinachyrella"}
 
 
+def test_a_run_reuses_the_code_the_shipped_guide_gives_the_same_name(vicarius, runs_root, tmp_path):
+    """A name the shipped guide already lists keeps its guide code in the run, as standalone does, with no second entry."""
+    write_shipped_guide(tmp_path / "guide", [{"code": "CINA", "name": "Cinachyrella", "part": "", "images": []}])
+    answer = vicarius.client.post("/api/species", {"name": "cinachyrella"}, headers=in_run(RUN_A))
+    assert answer.status == 200, answer.body
+    assert answer.json()["code"] == "CINA"
+    assert run_guide_names(vicarius, RUN_A) == {"CINA": "Cinachyrella"}
+    assert not (runs_root / RUN_A / "custom_guide.json").exists()
+    assert "CINA,Cinachyrella" in (runs_root / RUN_A / "custom_species.csv").read_text(encoding="utf-8")
+
+
 def test_a_run_guide_without_the_header_is_the_shipped_one(vicarius, runs_root, tmp_path):
     """The guide asked for without a run is the shipped file, with no run's additions."""
     shipped = write_shipped_guide(tmp_path / "guide", [ACAU_ENTRY])

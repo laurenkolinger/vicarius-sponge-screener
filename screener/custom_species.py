@@ -227,19 +227,6 @@ def guide_names(guide: Mapping[str, Any]) -> Dict[str, str]:
     }
 
 
-def run_guide_codes(shipped: Path, run_dir: Path) -> List[str]:
-    """Return every code the shipped guide and a VICARIUS run's own guide entries use.
-
-    Args:
-        shipped: The shipped guide.json, read only.
-        run_dir: The run folder that holds the run's custom_guide.json.
-
-    Raises:
-        ValueError, OSError: From read_guide.
-    """
-    return [*guide_names(read_guide(shipped)), *guide_names(read_guide(Path(run_dir) / CUSTOM_GUIDE_FILE))]
-
-
 def add_to_run_guide(run_dir: Path, shipped: Path, species: Species) -> None:
     """Give a species added in a VICARIUS run its guide entry in the run's own custom_guide.json.
 
@@ -259,11 +246,12 @@ def add_to_run_guide(run_dir: Path, shipped: Path, species: Species) -> None:
     """
     own_path = Path(run_dir) / CUSTOM_GUIDE_FILE
     own = read_guide(own_path)
-    for where, names in (("the species guide", guide_names(read_guide(shipped))), ("this run", guide_names(own))):
+    listed = (("the species guide", guide_names(read_guide(shipped))), ("this run", guide_names(own)))
+    for where, names in listed:
         other = names.get(species.code)
         if other is not None and other != species.name:
             raise ValueError(f"name: {species.name} would take the code {species.code}, which {where} already gives to {other}")
-    if species.code in guide_names(own):
+    if any(species.code in names for _, names in listed):
         return
     own["species"].append(guide_entry(species))
     replace_file(own_path, lambda out: out.write(json.dumps(own, indent=1, ensure_ascii=False) + "\n"))

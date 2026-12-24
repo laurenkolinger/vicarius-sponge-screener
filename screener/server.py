@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 from screener import codeinfo, config, lock_status, lockgate
 from screener.config import KEY_PREFIX, MAX_BODY_BYTES, PLAYABLE_EXTENSIONS, TALLY_TARGET, TRACK_PYTHON, TRACK_WORKER, VERSION
 from screener.convert import Converter, ConvertError, ConvertStatus
-from screener.custom_species import add_to_guide, add_to_run_guide, clean_name, new_code, run_guide, run_guide_codes
+from screener.custom_species import add_to_guide, add_to_run_guide, clean_name, guide_names, new_code, run_guide
 from screener.exemplars import choose_exemplar, load_exemplars
 from screener.export import ExportError, export_package
 from screener.video_export import VideoExporter
@@ -495,6 +495,28 @@ class ScreenerApp:
         """
         return run_guide(self.shipped_guide, workspace.data_dir)
 
+    def _run_species(self, name: str, taken: List[str], workspace: Workspace) -> Species:
+        """Make the species a VICARIUS run adds, with a code that cannot clash.
+
+        A name the run's guide already lists keeps that code, as the Mac line
+        does with its own guide, unless the run's species list uses the code.
+        Any other name gets a new code that neither the species list nor the
+        run's guide (the shipped one plus the run's entries) uses.
+
+        Args:
+            name: The cleaned name.
+            taken: The codes of the run's species list.
+            workspace: The run's workspace.
+
+        Raises:
+            ValueError: From new_code, or starting with ``guide:`` for a damaged guide file.
+            OSError: When a guide file cannot be read.
+        """
+        names = guide_names(self.guide_for(workspace))
+        listed = next((code for code, known in names.items() if known == name and code not in taken), None)
+        code = listed if listed is not None else new_code(name, [*taken, *names])
+        return Species(code=code, name=name, part="", default_pin="")
+
     def close(self) -> None:
         """Stop every workspace's tracker, then the converter and the relay. A second call does nothing.
 
@@ -647,9 +669,8 @@ class ScreenerApp:
 
         The species joins the data folder's custom_species.csv and gets an
         entry in its guide. A VICARIUS run keeps both in the run folder (its
-        custom_species.csv and custom_guide.json), reads the shipped guide
-        only, and gives a new species a code that neither the shipped guide nor
-        the run uses yet.
+        custom_species.csv and custom_guide.json) and reads the shipped guide
+        only (see _run_species for its codes).
 
         Args:
             fields: A JSON object with ``name``.
@@ -676,12 +697,7 @@ class ScreenerApp:
         else:
             known = chosen.find_or_add_species(
                 name,
-                lambda taken: Species(
-                    code=new_code(name, [*taken, *run_guide_codes(self.shipped_guide, chosen.data_dir)]),
-                    name=name,
-                    part="",
-                    default_pin="",
-                ),
+                lambda taken: self._run_species(name, list(taken), chosen),
                 lambda added: add_to_run_guide(chosen.data_dir, self.shipped_guide, added),
             )
         return {**self.species_payload(chosen), "code": known.code}

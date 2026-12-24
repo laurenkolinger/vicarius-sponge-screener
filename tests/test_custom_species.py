@@ -10,11 +10,11 @@ from screener.custom_species import (
     add_to_guide,
     add_to_run_guide,
     clean_name,
+    guide_names,
     load_custom_species,
     new_code,
     read_guide,
     run_guide,
-    run_guide_codes,
     save_custom_species,
 )
 from screener.species import Species
@@ -172,7 +172,7 @@ def test_run_guide_entry_goes_to_the_run_and_the_shipped_guide_is_unchanged(tmp_
     own = json.loads((run / CUSTOM_GUIDE_FILE).read_text(encoding="utf-8"))
     assert [entry["code"] for entry in own["species"]] == ["CINA"]
     assert [entry["code"] for entry in run_guide(shipped, run)["species"]] == ["ACAU", "CINA"]
-    assert sorted(run_guide_codes(shipped, run)) == ["ACAU", "CINA"]
+    assert guide_names(run_guide(shipped, run)) == {"ACAU": "Aplysina cauliformis", "CINA": "Cinachyrella"}
 
 
 @pytest.mark.parametrize(
