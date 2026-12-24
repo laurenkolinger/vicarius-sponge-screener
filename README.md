@@ -2,7 +2,7 @@
 
 Sponge Screener lets a person build sponge ground truth from TCRMP transect video, one click and one species pick per sighting.
 
-- Tags: TCRMP, AI (working tags) | Version: 1.4.0 | Status: draft VICARIUS module | Owner: Lauren K Olinger
+- Tags: TCRMP, AI (working tags) | Version: 1.4.1 | Status: draft VICARIUS module | Owner: Lauren K Olinger
 - Repo: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener) (public) | Related studies: none yet
 
 ## What it does and why it exists
@@ -171,26 +171,31 @@ on the speed control, with the tab in view and neither the Coverage grid nor the
 shortcuts card open. Seeks, arrow-key scrubbing, and frame steps do not count, and
 a gap of 1 second or less counts as watched. The app cannot tell whether you were
 looking at the screen, so a video left playing counts as watched. A video finishes
-by itself once every second is watched and nothing is left to review.
-Viewing from before this feature was never recorded, so watched time starts
-at zero.
+by itself once every second is watched, nothing is left to review, and initials
+are set. The page has no Done button; the server route `POST /api/videos/done`
+stays for the API and the tests. Watched time starts at zero for viewing done
+before version 1.4.0.
 
-To show the January counts, copy the January `observations.csv` to
-`data/reference_observations.csv` (under VICARIUS, `reference_observations.csv` in the run folder).
+Standalone, the January counts come from the January `observations.csv` copied to
+`data/reference_observations.csv`. Under VICARIUS every run reads one shared file in
+place, read only: `/mnt/rip/vicarius_data/sponge_screener/reference_observations.csv`,
+or the file named by the environment variable `VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE`
+(declared in [module.yaml](module.yaml) as `locations.january_reference`). When that
+file is absent, the grid says so in one line and shows no J counts.
 
 ## Compare species and resize panes
 
-Press C or click **Compare** in the guide for one photo of each species, side by side beside the video. Phases 1 and 2 show first, and the phase buttons add or hide a phase. Click a photo to enlarge it, or a name to see all of that species' photos. To choose which photo stands for a species, click the star on it in the species view. A species with no guide photo shows your first crop of it.
+Press C or click **Compare** in the guide for one photo of each species, side by side beside the video. Phases 1 and 2 show first, and the phase buttons add or hide a phase. Click a photo to enlarge it, or a name to see all of that species' photos. To choose which photo stands for a species, click the star on it in the species view. The choice stays in `guide_exemplars.json` in the data folder (the run folder, under VICARIUS, so each run keeps its own). A species with no guide photo shows your first crop of it.
 
 Drag the edge between any two panes to resize them, or focus the edge and use the arrow keys. Double-click an edge for the default size. The app remembers your sizes in this browser.
 
 ## Export
 
-**Export** opens a list of the sites and videos with sightings. Uncheck what you want left out, and the app remembers that in this browser. You then download one zip with the tables, frames, crops, and each chosen video, in `videos_tracked/`, with every ID and species code drawn on its tracked position in the phase colors. Review points show in amber on the videos and stay out of the tables. Rendering runs in the background for a few minutes per video while you keep working, and the browser downloads the zip when it finishes. A video whose sightings have not changed reuses its last render. Under VICARIUS the same Export also writes the package folder to `spongeGroundTruth_<YYYYMMDD>/` in the run's `exports/` folder (or the `export_root` of the run's settings.json) and records the export in the run's `project.json`; the rendered videos and the zip stay in the work folder's cache.
+**Export** opens a list of the sites and videos with sightings. Uncheck what you want left out, and the app remembers that in this browser (for each run, under VICARIUS). You then download one zip with the tables, frames, crops, and each chosen video, in `videos_tracked/`, with every ID and species code drawn on its tracked position in the phase colors. Review points show in amber on the videos and stay out of the tables. Rendering runs in the background for a few minutes per video while you keep working, and the browser downloads the zip when it finishes. A video whose sightings have not changed reuses its last render. Under VICARIUS the same Export also writes the package folder to `spongeGroundTruth_<YYYYMMDD>/` in the run's `exports/` folder (or the `export_root` of the run's settings.json) and records the export in the run's `project.json`; the rendered videos and the zip stay in the work folder's cache.
 
 ## Add a genus or species
 
-Type the name in the wheel or the filter box. When nothing matches, press Enter, or click **Add** in the filter box, then confirm. A name with a hyphen or a period goes in the filter box, because the wheel does not take those keys. The name joins the list as Phase 3 with a code such as CINA, and stays in `custom_species.csv` in the data folder (the run folder, under VICARIUS). Delete its row there to remove it.
+Type the name in the wheel or the filter box. When nothing matches, press Enter, or click **Add** in the filter box, then confirm. A name with a hyphen or a period goes in the filter box, because the wheel does not take those keys. The name joins the list as Phase 3 with a code such as CINA, and stays in `custom_species.csv` in the data folder. Standalone, it also gets an entry in `data/guide/guide.json`. Under VICARIUS both stay in the run folder (`custom_species.csv` and `custom_guide.json`): the shipped guide in the clone's `data/guide/` is only read, a new code never repeats one the shipped guide or the run already uses, and a code that would stand for two names is refused. Delete its row there to remove it.
 
 ## Species names
 
@@ -240,7 +245,7 @@ Everything below assumes the lab server and the clone at `/mnt/rip/vicarius_driv
 3. Tracking (optional): `/usr/bin/python3 -m venv .venv-track` then `.venv-track/bin/pip install -r requirements-track.txt` (OpenCV contrib build and numpy). On a Python without ensurepip, make it with `--without-pip` and install with another pip: `<other python> -m pip --python .venv-track/bin/python install -r requirements-track.txt`.
 4. Test environment: `/usr/bin/python3 -m venv env` and `env/bin/pip install -r requirements.txt` (pytest and PyYAML), or the `--without-pip` route above with `env/bin/python`.
 5. Run: open a run from the VICARIUS desktop, or `scripts/launch_sponge_screener.sh 5098`.
-6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.4.0", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
+6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.4.1", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
 
 Run folder layout:
 
@@ -250,6 +255,8 @@ inprocess/run_<YY-MM-DD>_<INITIALS>/
   settings.json           annotator, pins, export_root (exports)
   watched.json            the watched stretches of each video
   custom_species.csv      genera and species added in the wheel (only when one was added)
+  custom_guide.json       the guide entries of those added species
+  guide_exemplars.json    the photo chosen for each species in Compare (only when one was chosen)
   observations.csv        one row per sighting or Later point
   videos_screened.csv     one row per opened video
   frames/  crops/         ID###_CODE_QUADRANT_SITE_TRANSECT.jpg and .png
@@ -260,7 +267,7 @@ inprocess/run_<YY-MM-DD>_<INITIALS>/
 
 ## On a Mac (standalone)
 
-Sponge Screener was first built as a Mac tool, and it still runs that way: started standalone, the page and the Dock app call it Sponge Lab by VICAR.
+Sponge Screener also runs standalone on a Mac, where the page and the Dock app call it Sponge Lab by VICAR.
 
 - Requirements: macOS with Python 3.9 or newer (the system Python works; no packages), Google Chrome, and FFmpeg with ffprobe (`brew install ffmpeg`). Node 20.10 or newer is needed for the node and end-to-end tests only.
 - Run `python3 screener.py`. The server binds to 127.0.0.1:8770 and opens Chrome; data goes to `data/` and the cache to `cache/` in the project folder.
@@ -280,17 +287,17 @@ Sponge Screener was first built as a Mac tool, and it still runs that way: start
 env/bin/python -m pytest tests -q -m "not live and not e2e"
 node --test tests/test_geometry.mjs tests/test_track_math.mjs tests/test_scrub.mjs tests/test_wheel.mjs tests/test_vicarius_run.mjs tests/test_panes.mjs tests/test_coverage.mjs tests/test_export_picker.mjs
 /usr/bin/python3 tests/test_house_rules.py
-env/bin/python -m pytest tests -q -m e2e      # headless Chrome against a fake bucket; needs Node 22 or newer
+env/bin/python -m pytest tests -q -m e2e      # headless Chrome against a fake bucket; needs Node 20.10 or newer
 env/bin/python -m pytest tests -q -m live     # read-only checks against the real bucket, by hand only
 ```
 
 - [tests/test_lock_gate.py](tests/test_lock_gate.py) pins the module lock: fresh reads, fail-open registries, the exact lock page, 423 for every call, and static files and health passing.
-- [tests/test_runs.py](tests/test_runs.py) pins the run rules: hostile run names, two runs never mixing, 409 without a run, `project.json` bookkeeping, and concurrent saves.
+- [tests/test_runs.py](tests/test_runs.py) pins the run rules: hostile run names, two runs never mixing (added species, Compare photos and watched time included), 409 without a run, `project.json` bookkeeping, concurrent saves, the January file read in place, and no run-time write reaching the code folder.
 - [tests/test_vicarius.py](tests/test_vicarius.py) covers `config/vicarius.ini`, the `--vicarius` options, the launch script, and one end-to-end run of `screener.py --vicarius`.
 - [tests/test_module_yaml.py](tests/test_module_yaml.py) keeps `module.yaml` in step with the code; [tests/test_codeinfo.py](tests/test_codeinfo.py) pins how the version, contract and commit are read; [tests/test_blackbox_spec.py](tests/test_blackbox_spec.py) keeps [blackbox/openapi.yaml](blackbox/openapi.yaml) true to the server's routes.
 - [blackbox/](blackbox/) is the API kit of the `vicarius-blackbox-api` skill: it starts the committed code standalone on a port the system picks, with every folder inside its own run folder and the bucket on a closed port, and checks health, the page, the species list, one refused request and the lock page. Run it from the clone with `python3 /home/bizon/.claude/skills/vicarius-blackbox-api/blackbox.py run --repo . --level smoke`.
 - [tests/test_track_worker.py](tests/test_track_worker.py) runs the tracking worker under `.venv-track/bin/python` on two clips made with FFmpeg and skips when the environment is missing.
-- The end-to-end tests start the app on a free port with temporary data, serve three short FFmpeg clips from a fake bucket, and drive the page in headless Chrome with real mouse and key events ([tests/e2e/cdp_driver.mjs](tests/e2e/cdp_driver.mjs)); their screenshots are written to `tests/e2e/out/`. Headless Chrome cannot check the Escape key lock in full screen, the full-screen layout on a real display, or trackpad swipes over the wheel; check those by hand after a change to full screen or the wheel.
+- The end-to-end tests start the app on a free port with temporary data, serve three short FFmpeg clips from a fake bucket, and drive the page in headless Chrome with real mouse and key events ([tests/e2e/cdp_driver.mjs](tests/e2e/cdp_driver.mjs)); their screenshots are written to `tests/e2e/out/`, or to the folder in `SCREENER_E2E_OUT_DIR`. They use the macOS Chrome, or `/usr/bin/google-chrome` on Linux with drawing in software. When the `node` on the path is older than 20.10, `SCREENER_E2E_NODE` names a newer one. On the lab server they run in the read-only sandbox: `/mnt/rip/vicarius_drive/tools/sandbox/readonly.sh -- env HOME=/tmp/home SCREENER_E2E_OUT_DIR=/tmp/e2e-out SCREENER_E2E_NODE=<node 20.10 or newer> env/bin/python -B -m pytest tests -q -p no:cacheprovider -m e2e`. Headless Chrome cannot check the Escape key lock in full screen, the full-screen layout on a real display, or trackpad swipes over the wheel; check those by hand after a change to full screen or the wheel.
 
 No test reaches the real bucket, port 8770 or port 5098.
 

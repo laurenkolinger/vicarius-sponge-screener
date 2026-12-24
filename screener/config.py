@@ -73,6 +73,31 @@ TRACK_RETRY_SECONDS = 300.0
 DEFAULT_EXPORT_ROOT = Path(os.environ.get("SCREENER_EXPORT_ROOT", str(APP_ROOT / "exports")))
 
 
+# The January counts the coverage grid of a VICARIUS run compares with: an earlier
+# observations.csv, read in place and never written. module.yaml declares this
+# location as locations.january_reference; the environment variable overrides the
+# default. Standalone, the grid reads reference_observations.csv in the data folder.
+REFERENCE_ENV = "VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE"
+DEFAULT_REFERENCE_FILE = "/mnt/rip/vicarius_data/sponge_screener/reference_observations.csv"
+
+
+def reference_file() -> Path:
+    """Return the January reference file a VICARIUS run reads.
+
+    Returns:
+        The path in the VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE environment
+        variable when set, otherwise DEFAULT_REFERENCE_FILE.
+
+    Raises:
+        ValueError: Starting with the variable's name when its value is not an
+            absolute path.
+    """
+    value = os.environ.get(REFERENCE_ENV) or DEFAULT_REFERENCE_FILE
+    if not os.path.isabs(value):
+        raise ValueError(f"{REFERENCE_ENV}: expected an absolute file path, got {value!r}")
+    return Path(value)
+
+
 def data_dir() -> Path:
     """Return the folder that holds sightings, images, and settings.
 

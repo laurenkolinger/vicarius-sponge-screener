@@ -2,6 +2,9 @@
 
 They live in ``data/custom_species.csv``, so they survive an upgrade of the app, and
 they join the species list with no guide part, which colors them as Phase 3.
+Standalone, each also gets an entry in ``data/guide/guide.json``. In a VICARIUS run
+the list and the guide entries stay in the run folder (``custom_species.csv`` and
+``custom_guide.json``), and the shipped guide is only read.
 """
 
 import csv
@@ -14,11 +17,13 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Mapping, Sequence
 
 from screener.species import CODE_PATTERN, Species
 
 CUSTOM_FILE = "custom_species.csv"
+# A VICARIUS run's own guide entries; the shipped guide stays read only.
+CUSTOM_GUIDE_FILE = "custom_guide.json"
 COLUMNS = ("Code", "ScientificName")
 MAX_NAME_LENGTH = 80
 # A genus, or a genus and one or two more words, such as "Cinachyrella sp." or "Cinachyrella apion".
@@ -180,7 +185,104 @@ def add_to_guide(data_dir: Path, species: Species) -> None:
         # A save that failed earlier left this code on another name.
         entries[0]["name"] = species.name
     else:
-        guide["species"].append(
-            {"code": species.code, "name": species.name, "part": "", "description": "", "source": "", "viewer_name": "", "images": []}
-        )
+        guide["species"].append(guide_entry(species))
     replace_file(path, lambda out: out.write(json.dumps(guide, indent=1, ensure_ascii=False) + "\n"))
+
+
+def guide_entry(species: Species) -> Dict[str, Any]:
+    """Return the guide entry of an added species: its code and name, with no description or photos."""
+    return {"code": species.code, "name": species.name, "part": "", "description": "", "source": "", "viewer_name": "", "images": []}
+
+
+def read_guide(path: Path) -> Dict[str, Any]:
+    """Read a guide file, which holds ``{"species": [entry, ...]}``.
+
+    Args:
+        path: The guide file.
+
+    Returns:
+        The guide, or one with an empty species list when the file is missing.
+
+    Raises:
+        ValueError: Starting with ``guide:`` when the file holds no valid JSON or no species list.
+        OSError: When the file exists but cannot be read.
+    """
+    try:
+        guide = json.loads(Path(path).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {"species": []}
+    except ValueError as error:
+        raise ValueError(f"guide: {path} holds no valid JSON ({error})") from error
+    if not isinstance(guide, dict) or not isinstance(guide.get("species"), list):
+        raise ValueError(f"guide: {path} holds no species list")
+    return guide
+
+
+def guide_names(guide: Mapping[str, Any]) -> Dict[str, str]:
+    """Return ``{code: name}`` for every entry of a guide that has a code."""
+    return {
+        item["code"]: str(item.get("name", ""))
+        for item in guide.get("species", [])
+        if isinstance(item, dict) and isinstance(item.get("code"), str)
+    }
+
+
+def run_guide_codes(shipped: Path, run_dir: Path) -> List[str]:
+    """Return every code the shipped guide and a VICARIUS run's own guide entries use.
+
+    Args:
+        shipped: The shipped guide.json, read only.
+        run_dir: The run folder that holds the run's custom_guide.json.
+
+    Raises:
+        ValueError, OSError: From read_guide.
+    """
+    return [*guide_names(read_guide(shipped)), *guide_names(read_guide(Path(run_dir) / CUSTOM_GUIDE_FILE))]
+
+
+def add_to_run_guide(run_dir: Path, shipped: Path, species: Species) -> None:
+    """Give a species added in a VICARIUS run its guide entry in the run's own custom_guide.json.
+
+    The shipped guide is read and never written, so every run starts from it and
+    no run sees another run's entries.
+
+    Args:
+        run_dir: The run folder.
+        shipped: The shipped guide.json, read only.
+        species: The added species.
+
+    Raises:
+        ValueError: Starting with ``name:`` when the shipped guide or the run already
+            gives the species' code to another name; starting with ``guide:`` when a
+            guide file holds no species list.
+        OSError: When a guide cannot be read or the run's file cannot be written.
+    """
+    own_path = Path(run_dir) / CUSTOM_GUIDE_FILE
+    own = read_guide(own_path)
+    for where, names in (("the species guide", guide_names(read_guide(shipped))), ("this run", guide_names(own))):
+        other = names.get(species.code)
+        if other is not None and other != species.name:
+            raise ValueError(f"name: {species.name} would take the code {species.code}, which {where} already gives to {other}")
+    if species.code in guide_names(own):
+        return
+    own["species"].append(guide_entry(species))
+    replace_file(own_path, lambda out: out.write(json.dumps(own, indent=1, ensure_ascii=False) + "\n"))
+
+
+def run_guide(shipped: Path, run_dir: Path) -> Dict[str, Any]:
+    """Return the guide a VICARIUS run sees: the shipped guide plus the run's own entries.
+
+    Args:
+        shipped: The shipped guide.json, read only.
+        run_dir: The run folder.
+
+    Returns:
+        The shipped guide with each run entry whose code the shipped guide lacks appended.
+
+    Raises:
+        ValueError, OSError: From read_guide.
+    """
+    guide = read_guide(shipped)
+    known = guide_names(guide)
+    added = [item for item in read_guide(Path(run_dir) / CUSTOM_GUIDE_FILE)["species"] if isinstance(item, dict) and item.get("code") not in known]
+    return {**guide, "species": [*guide["species"], *added]}

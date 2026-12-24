@@ -19,7 +19,7 @@
  * vicarius_run.js holds those rules and the signed-in initials rule.
  */
 
-import { exportLabel, exportRequest, groupBySite, groupState, setGroup, videoCounts } from './export_picker.js';
+import { exportLabel, exportRequest, exportUncheckedKey, groupBySite, groupState, setGroup, videoCounts } from './export_picker.js';
 import {
   CROP_SIZE,
   PHASE_LEGEND,
@@ -85,7 +85,7 @@ import {
 import { createWheel } from './wheel_view.js';
 import { createScrubber } from './scrub.js';
 import { createPanes } from './panes.js';
-import { createWatchTracker, gapSentence, targetCell, videoLabel, watchedText } from './coverage.js';
+import { coverageNotes, createWatchTracker, gapSentence, targetCell, videoLabel, watchedText } from './coverage.js';
 import { markAt, marksAt, readTrackAnswer } from './track_math.js';
 import {
   RUN_HEADER,
@@ -105,8 +105,6 @@ const WATCH_SAVE_MS = 5000;
 /** How often the page asks how far the video export has come. */
 const VIDEO_EXPORT_POLL_MS = 3000;
 
-/** Where this browser keeps the videos left out of the export. */
-const EXPORT_UNCHECKED_STORAGE = 'export-unchecked';
 /** The compare view: the column's share of the window before any drag, the photo's height per width, and the caption. */
 const COMPARE_COLUMN_SHARE = 0.32;
 const COMPARE_PHOTO_RATIO = 0.72;
@@ -739,7 +737,7 @@ function videoNode(video) {
     el('span', {
       class: 'video-progress',
       text: videoProgress(video.sightings, video.unlabeled, video.watched_percent),
-      title: 'The labeled sightings, the points to review, and the percent of the video watched. Sponge Screener marks the video done once every second is watched and nothing is left to review.',
+      title: 'Sponge Screener shows the labeled sightings, the points to review and the percent watched, and marks the video done once every second is watched, nothing is left to review and initials are set.',
     }),
     format.text ? el('span', {
       class: 'format',
@@ -1165,7 +1163,7 @@ function renderMatches() {
     const add = el('button', {
       class: 'button match-add',
       text: `Add ${typed}`,
-      title: `Add ${typed} to the species list as Phase 3. Sponge Screener gives it a four-letter code and keeps it in custom_species.csv in the data folder.`,
+      title: `Add ${typed} to the species list as Phase 3. Sponge Screener gives it a four-letter code and keeps it in custom_species.csv in the data folder, the run folder under VICARIUS.`,
       attrs: { type: 'button' },
     });
     add.addEventListener('click', () => addTaxon(typed).then(updateMatches));
@@ -3697,25 +3695,25 @@ async function joinRun() {
 }
 
 /**
- * Read which videos this browser left out last time.
+ * Read which videos this browser left out last time, for the open run.
  * @returns {Set<string>} Their keys, or none when the browser kept nothing.
  */
 function readExportUnchecked() {
   try {
-    return new Set(JSON.parse(localStorage.getItem(EXPORT_UNCHECKED_STORAGE)) || []);
+    return new Set(JSON.parse(localStorage.getItem(exportUncheckedKey(state.run))) || []);
   } catch (error) {
     return new Set();
   }
 }
 
 /**
- * Keep the videos left out for the next export in this browser, and show the change.
+ * Keep the videos left out for the next export in this browser, for the open run, and show the change.
  * @param {Set<string>} unchecked Their keys.
  */
 function setExportUnchecked(unchecked) {
   runtime.exportUnchecked = unchecked;
   try {
-    localStorage.setItem(EXPORT_UNCHECKED_STORAGE, JSON.stringify([...unchecked]));
+    localStorage.setItem(exportUncheckedKey(state.run), JSON.stringify([...unchecked]));
   } catch (error) {
     // The choice still holds until the page reloads.
   }
@@ -4069,7 +4067,7 @@ function renderGuide() {
     const star = el('button', {
       class: 'guide-star',
       text: chosen ? '\u2605' : '\u2606',
-      title: `Use this photo for ${item.name} in Compare. Sponge Screener remembers the choice in guide_exemplars.json beside the guide folder.`,
+      title: `Use this photo for ${item.name} in Compare. Sponge Screener keeps the choice in guide_exemplars.json in the data folder, the run folder under VICARIUS.`,
       attrs: { type: 'button', 'aria-label': `Use this photo for ${item.name} in Compare`, 'aria-pressed': String(Boolean(chosen)) },
     });
     star.addEventListener('click', (event) => {
@@ -4334,10 +4332,10 @@ function coverageRow(page, video) {
     el('td', {
       class: 'coverage-watched',
       text: watchedText(video.watched),
-      title: video.watched.percent === null ? 'No watched time is saved for this video. Viewing from before this feature was not recorded.' : gaps,
+      title: video.watched.percent === null ? 'Sponge Screener has no watched time saved for this video.' : gaps,
       data: { complete: String(video.watched.percent === 100) },
     }),
-    el('td', { class: 'coverage-number', text: String(video.unlabeled), title: 'Points in this video to review.' }),
+    el('td', { class: 'coverage-number', text: String(video.unlabeled), title: 'Sponge Screener counts the points in this video that wait for a species.' }),
   ]);
 }
 
@@ -4362,7 +4360,7 @@ function renderCoverage(page) {
     const earlier = page.has_reference
       ? `J${page.videos.reduce((sum, video) => sum + video.reference[species.code], 0)}`
       : '';
-    return el('td', { class: 'coverage-cell', title: `${species.name}, all videos in this folder.` }, [
+    return el('td', { class: 'coverage-cell', title: `Sponge Screener adds up the sightings of ${species.name} in every video of this folder.` }, [
       el('span', { class: 'coverage-count', text: String(count) }),
       el('span', { class: 'coverage-reference', text: earlier }),
     ]);
@@ -4379,14 +4377,12 @@ function renderCoverage(page) {
     el('tfoot', {}, [el('tr', {}, [
       el('th', { text: 'All', attrs: { scope: 'row' } }),
       ...totals,
-      el('td', { class: 'coverage-watched', text: `${finished}/${page.videos.length}`, title: 'Videos fully watched.' }),
+      el('td', { class: 'coverage-watched', text: `${finished}/${page.videos.length}`, title: 'Sponge Screener counts the videos of this folder watched to the end.' }),
       el('td', { class: 'coverage-number', text: String(page.videos.reduce((sum, video) => sum + video.unlabeled, 0)) }),
     ])]),
   ]);
-  const legend = page.has_reference
-    ? 'J: January count. Amber: January logged it, nothing tagged. none: fully watched, none tagged.'
-    : 'none: fully watched, none tagged.';
-  dom.coverageGrid.replaceChildren(table, el('p', { class: 'help-note', text: legend }));
+  const notes = coverageNotes(page).map((text) => el('p', { class: 'help-note', text }));
+  dom.coverageGrid.replaceChildren(table, ...notes);
 }
 
 /**

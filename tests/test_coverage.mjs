@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const source = readFileSync(path.join(here, '..', 'static', 'coverage.js'), 'utf8');
-const { MAX_STEP_SECONDS, createWatchTracker, gapSentence, targetCell, videoLabel, watchedText } = await import(
+const { MAX_STEP_SECONDS, coverageNotes, createWatchTracker, gapSentence, targetCell, videoLabel, watchedText } = await import(
   `data:text/javascript;base64,${Buffer.from(source, 'utf8').toString('base64')}`
 );
 
@@ -151,4 +151,14 @@ test('the gap sentence names the time left and each stretch', () => {
 test('the gap sentence shortens a long list', () => {
   const gaps = Array.from({ length: 6 }, (_, index) => [index * 100, index * 100 + 10]);
   assert.match(gapSentence(gaps), /and 3 more\.$/);
+});
+
+test('the grid names a missing January file in one line before the legend', () => {
+  const note = 'No January counts: Sponge Screener reads them from /x/reference_observations.csv, which does not exist.';
+  assert.deepEqual(coverageNotes({ has_reference: false, reference_note: note }), [note, 'none: fully watched, none tagged.']);
+  assert.deepEqual(coverageNotes({ has_reference: false, reference_note: null }), ['none: fully watched, none tagged.']);
+  assert.deepEqual(coverageNotes({ has_reference: false }), ['none: fully watched, none tagged.']);
+  const legend = coverageNotes({ has_reference: true, reference_note: null });
+  assert.equal(legend.length, 1);
+  assert.match(legend[0], /^J: January count\./);
 });

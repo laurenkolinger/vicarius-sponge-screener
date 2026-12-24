@@ -34,7 +34,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 from screener import codeinfo, config, lock_status, lockgate
 from screener.config import KEY_PREFIX, MAX_BODY_BYTES, PLAYABLE_EXTENSIONS, TALLY_TARGET, TRACK_PYTHON, TRACK_WORKER, VERSION
 from screener.convert import Converter, ConvertError, ConvertStatus
-from screener.custom_species import add_to_guide, clean_name, new_code
+from screener.custom_species import add_to_guide, add_to_run_guide, clean_name, new_code, run_guide, run_guide_codes
 from screener.exemplars import choose_exemplar, load_exemplars
 from screener.export import ExportError, export_package
 from screener.video_export import VideoExporter
@@ -473,9 +473,27 @@ class ScreenerApp:
         )
 
     @property
-    def guide_home(self) -> Path:
-        """The folder that holds the guide folder and guide_exemplars.json: the data folder standalone."""
-        return self.guide_dir.parent
+    def shipped_guide(self) -> Path:
+        """The guide.json of the guide folder. A VICARIUS run only reads it."""
+        return self.guide_dir / GUIDE_MANIFEST
+
+    def guide_home(self, workspace: Workspace) -> Path:
+        """Return the folder that keeps a workspace's guide_exemplars.json.
+
+        Standalone it is the data folder, which holds the guide folder, as on the
+        Mac line. A VICARIUS run keeps its choices in its own run folder, so
+        nothing is written beside the code.
+        """
+        return self.guide_dir.parent if workspace.name is None else workspace.data_dir
+
+    def guide_for(self, workspace: Workspace) -> Dict[str, Any]:
+        """Return the guide a VICARIUS run sees: the shipped guide plus the run's own entries.
+
+        Raises:
+            ValueError: Starting with ``guide:`` when a guide file is damaged.
+            OSError: When a guide file cannot be read.
+        """
+        return run_guide(self.shipped_guide, workspace.data_dir)
 
     def close(self) -> None:
         """Stop every workspace's tracker, then the converter and the relay. A second call does nothing.
@@ -607,7 +625,7 @@ class ScreenerApp:
         """Lay out the species list, the pins, the annotator, and the tally target for the page."""
         chosen = self._pick(workspace)
         current = chosen.settings()
-        exemplars = load_exemplars(self.guide_home)
+        exemplars = load_exemplars(self.guide_home(chosen))
         return {
             "species": [
                 {
@@ -627,8 +645,11 @@ class ScreenerApp:
     def add_species(self, fields: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
         """Add a genus or species to the list, or find it when it is already there.
 
-        The species joins the data folder's custom_species.csv (a VICARIUS
-        run's own list) and gets an entry in the guide.
+        The species joins the data folder's custom_species.csv and gets an
+        entry in its guide. A VICARIUS run keeps both in the run folder (its
+        custom_species.csv and custom_guide.json), reads the shipped guide
+        only, and gives a new species a code that neither the shipped guide nor
+        the run uses yet.
 
         Args:
             fields: A JSON object with ``name``.
@@ -638,18 +659,31 @@ class ScreenerApp:
             The species payload plus ``code``, the code of the named species.
 
         Raises:
-            ValueError: Starting with ``name`` for a name that cannot be used.
+            ValueError: Starting with ``name`` for a name that cannot be used,
+                including a run whose code for it already stands for another name.
             OSError: When the list or the guide cannot be written.
         """
         if not isinstance(fields, Mapping):
             raise ValueError(f"body: expected a JSON object, got {type(fields).__name__}")
         name = clean_name(fields.get("name"))
         chosen = self._pick(workspace)
-        known = chosen.find_or_add_species(
-            name,
-            lambda taken: Species(code=new_code(name, taken), name=name, part="", default_pin=""),
-            lambda added: add_to_guide(self.guide_home, added),
-        )
+        if chosen.name is None:
+            known = chosen.find_or_add_species(
+                name,
+                lambda taken: Species(code=new_code(name, taken), name=name, part="", default_pin=""),
+                lambda added: add_to_guide(self.guide_home(chosen), added),
+            )
+        else:
+            known = chosen.find_or_add_species(
+                name,
+                lambda taken: Species(
+                    code=new_code(name, [*taken, *run_guide_codes(self.shipped_guide, chosen.data_dir)]),
+                    name=name,
+                    part="",
+                    default_pin="",
+                ),
+                lambda added: add_to_run_guide(chosen.data_dir, self.shipped_guide, added),
+            )
         return {**self.species_payload(chosen), "code": known.code}
 
     def choose_exemplar(self, code: Any, file_name: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
@@ -668,7 +702,10 @@ class ScreenerApp:
             OSError: When guide_exemplars.json cannot be written.
         """
         chosen = self._pick(workspace)
-        choose_exemplar(self.guide_home, code, file_name)
+        if chosen.name is None:
+            choose_exemplar(self.guide_home(chosen), code, file_name)
+        else:
+            choose_exemplar(self.guide_home(chosen), code, file_name, guide_file=self.shipped_guide)
         return self.species_payload(chosen)
 
     def update_settings(self, fields: Any, workspace: Optional[Workspace] = None) -> Dict[str, Any]:
@@ -1001,22 +1038,33 @@ class ScreenerApp:
             workspace: The workspace the request named; None for the standalone one.
 
         Returns:
-            ``species`` (the species in ID guide Parts 1 and 2), ``has_reference``, and
-            ``videos``, each with its key, name, status, unlabeled count, ``watched``
-            summary, ``counts`` (labeled sightings per code), and ``reference``
-            (January sightings per code, or null without a reference file).
+            ``species`` (the species in ID guide Parts 1 and 2), ``has_reference``,
+            ``reference_note`` (one line when a VICARIUS run finds no January
+            file, otherwise null), and ``videos``, each with its key, name,
+            status, unlabeled count, ``watched`` summary, ``counts`` (labeled
+            sightings per code), and ``reference`` (January sightings per code,
+            or null without a reference file).
+
+        The January file is ``reference_observations.csv`` in the standalone
+        data folder; a VICARIUS run reads the one file that module.yaml declares
+        as ``locations.january_reference``, in place and read only.
 
         Raises:
             InvalidKey: When the prefix breaks the key rules.
             CatalogError: When the bucket cannot be listed and no listing is saved.
             StoreError: When a data file cannot be parsed.
+            ValueError: When the January file's environment variable is not an absolute path.
         """
         chosen = self._pick(workspace)
         page = self.catalog_page(prefix, False, chosen)
         species = chosen.species
         targets = sorted((item for item in species if item.part in TARGET_PARTS), key=lambda item: item.part)
         codes = [item.code for item in targets]
-        reference = load_reference_counts(chosen.data_dir / REFERENCE_FILE, species)
+        reference_path = chosen.data_dir / REFERENCE_FILE if chosen.name is None else config.reference_file()
+        reference = load_reference_counts(reference_path, species)
+        note = None
+        if reference is None and chosen.name is not None:
+            note = f"No January counts: Sponge Screener reads them from {reference_path}, which does not exist."
         rows = chosen.store.rows(status="labeled")
         videos = []
         for video in page["videos"]:
@@ -1037,6 +1085,7 @@ class ScreenerApp:
             "prefix": page["prefix"],
             "species": [{"code": item.code, "name": item.name, "part": item.part} for item in targets],
             "has_reference": reference is not None,
+            "reference_note": note,
             "videos": videos,
         }
 
@@ -1947,9 +1996,17 @@ class _Handler(BaseHTTPRequestHandler):
         The files live in the app's guide folder (``<data>/guide/`` standalone,
         the clone's ``data/guide/`` in VICARIUS mode), written by
         tools/fetch_guide_images.py. A missing guide answers 404 with a message
-        that names the script.
+        that names the script. A request that names a VICARIUS run in its header
+        gets that run's guide.json: the shipped one plus the species the run
+        added, which stay in the run folder.
         """
-        root = self.server.app.guide_dir.resolve()
+        app = self.server.app
+        root = app.guide_dir.resolve()
+        if rest == GUIDE_MANIFEST and self.headers.get(RUN_HEADER) is not None:
+            workspace = self._workspace(query)
+            if workspace.name is not None:
+                self._send_json(HTTP_OK, app.guide_for(workspace))
+                return
         if not root.is_dir():
             raise HttpError(HTTP_NOT_FOUND, "guide: no reference photos yet; run tools/fetch_guide_images.py")
         if rest == GUIDE_MANIFEST:

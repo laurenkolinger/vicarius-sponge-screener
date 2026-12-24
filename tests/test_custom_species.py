@@ -5,7 +5,18 @@ from pathlib import Path
 
 import pytest
 
-from screener.custom_species import add_to_guide, clean_name, load_custom_species, new_code, save_custom_species
+from screener.custom_species import (
+    CUSTOM_GUIDE_FILE,
+    add_to_guide,
+    add_to_run_guide,
+    clean_name,
+    load_custom_species,
+    new_code,
+    read_guide,
+    run_guide,
+    run_guide_codes,
+    save_custom_species,
+)
 from screener.species import Species
 
 
@@ -132,3 +143,84 @@ def test_guide_entry_is_added_once(tmp_path: Path):
     guide = json.loads((tmp_path / "guide" / "guide.json").read_text(encoding="utf-8"))
     assert [entry["code"] for entry in guide["species"]] == ["CINA"]
     assert guide["species"][0]["images"] == []
+
+
+# ----- a VICARIUS run's own guide entries -----
+
+
+def shipped_guide(folder: Path, species: list) -> Path:
+    """Write a shipped guide.json with the given entries and return its path."""
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / "guide.json"
+    path.write_text(json.dumps({"species": species}), encoding="utf-8")
+    return path
+
+
+def species(code: str, name: str) -> Species:
+    """Build an added species."""
+    return Species(code=code, name=name, part="", default_pin="")
+
+
+def test_run_guide_entry_goes_to_the_run_and_the_shipped_guide_is_unchanged(tmp_path: Path):
+    shipped = shipped_guide(tmp_path / "code", [{"code": "ACAU", "name": "Aplysina cauliformis", "images": ["a.jpg"]}])
+    before = shipped.read_bytes()
+    run = tmp_path / "run"
+    run.mkdir()
+    add_to_run_guide(run, shipped, species("CINA", "Cinachyrella"))
+    add_to_run_guide(run, shipped, species("CINA", "Cinachyrella"))
+    assert shipped.read_bytes() == before
+    own = json.loads((run / CUSTOM_GUIDE_FILE).read_text(encoding="utf-8"))
+    assert [entry["code"] for entry in own["species"]] == ["CINA"]
+    assert [entry["code"] for entry in run_guide(shipped, run)["species"]] == ["ACAU", "CINA"]
+    assert sorted(run_guide_codes(shipped, run)) == ["ACAU", "CINA"]
+
+
+@pytest.mark.parametrize(
+    "shipped_entries, own_entries, where",
+    [
+        ([{"code": "CINA", "name": "Cinachyra alloclada"}], [], "the species guide"),
+        ([], [{"code": "CINA", "name": "Cinachyra"}], "this run"),
+    ],
+)
+def test_run_guide_refuses_a_code_that_already_names_another_species(tmp_path: Path, shipped_entries, own_entries, where):
+    shipped = shipped_guide(tmp_path / "code", shipped_entries)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / CUSTOM_GUIDE_FILE).write_text(json.dumps({"species": own_entries}), encoding="utf-8")
+    before = (run / CUSTOM_GUIDE_FILE).read_bytes()
+    with pytest.raises(ValueError) as caught:
+        add_to_run_guide(run, shipped, species("CINA", "Cinachyrella"))
+    message = str(caught.value)
+    assert message.startswith("name: Cinachyrella would take the code CINA") and where in message
+    assert message.count(". ") == 0 and "\n" not in message
+    assert (run / CUSTOM_GUIDE_FILE).read_bytes() == before
+
+
+def test_run_guide_takes_a_species_the_shipped_guide_already_names_the_same(tmp_path: Path):
+    shipped = shipped_guide(tmp_path / "code", [{"code": "CINA", "name": "Cinachyrella", "images": []}])
+    run = tmp_path / "run"
+    run.mkdir()
+    add_to_run_guide(run, shipped, species("CINA", "Cinachyrella"))
+    assert [entry["code"] for entry in run_guide(shipped, run)["species"]] == ["CINA"]
+
+
+def test_run_guide_without_a_shipped_guide_holds_the_run_entries(tmp_path: Path):
+    run = tmp_path / "run"
+    run.mkdir()
+    add_to_run_guide(run, tmp_path / "no-guide" / "guide.json", species("CINA", "Cinachyrella"))
+    assert [entry["code"] for entry in run_guide(tmp_path / "no-guide" / "guide.json", run)["species"]] == ["CINA"]
+    assert not (tmp_path / "no-guide").exists()
+
+
+@pytest.mark.parametrize("text", ["{broken", "[]", '{"species": {}}', '"text"'])
+def test_damaged_guide_files_are_refused(tmp_path: Path, text: str):
+    path = tmp_path / "guide.json"
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="^guide: "):
+        read_guide(path)
+    run = tmp_path / "run"
+    run.mkdir()
+    (run / CUSTOM_GUIDE_FILE).write_text(text, encoding="utf-8")
+    with pytest.raises(ValueError, match="^guide: "):
+        add_to_run_guide(run, tmp_path / "absent.json", species("CINA", "Cinachyrella"))
+    assert (run / CUSTOM_GUIDE_FILE).read_text(encoding="utf-8") == text

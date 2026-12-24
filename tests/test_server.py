@@ -2101,6 +2101,7 @@ def test_coverage_lists_the_eight_targets_in_guide_order(running: Running):
     answer = running.client.get("/api/coverage?prefix=" + urllib.parse.quote(FOLDER_2024, safe="")).json()
     assert [item["code"] for item in answer["species"]] == ["ACAU", "CDEL", "MLAE", "CPLI", "AFUL", "ACRA", "ACOM", "XMUT"]
     assert answer["has_reference"] is False
+    assert answer["reference_note"] is None
 
 
 def test_coverage_counts_labeled_sightings_only(running: Running):

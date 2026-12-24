@@ -15,7 +15,7 @@ display_name: "Sponge Screener"   # working name, waiting for Lauren
 tags: ["TCRMP", "AI"]             # working tags, waiting for Lauren
 hidden: false
 hidden_reason: ""
-version: "1.4.0"                  # the only place the version is written; screener/codeinfo.py reads it
+version: "1.4.1"                  # the only place the version is written; screener/codeinfo.py reads it
 contract: 2
 description: "Sponge Screener builds sponge ground truth from TCRMP transect video streamed from the public uviai bucket. A person clicks a sponge and picks its species in a wheel; the screener saves a table row, the full frame and a crop, follows the sponge through the video, and exports a dated package for OnDeck AI."
 author: "Lauren K Olinger"
@@ -128,6 +128,11 @@ locations:
     default: "/mnt/rip/vicarius_drive/vicarius"
     kind: "config"
     purpose: "The platform tree Sponge Screener reads for the module lock registry, _METADATA/module_locks.json."
+  january_reference:
+    env: "VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE"
+    default: "/mnt/rip/vicarius_data/sponge_screener/reference_observations.csv"
+    kind: "input"
+    purpose: "The January 2026 observations.csv, read in place and read only: every run's coverage grid shows its counts beside the run's own."
 
 checks:
   quick: "env/bin/python -B -m pytest tests -q -p no:cacheprovider -m 'not live and not e2e'"

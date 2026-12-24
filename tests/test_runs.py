@@ -12,6 +12,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 from datetime import date
 from pathlib import Path
 
@@ -717,6 +718,7 @@ def test_a_step_that_already_reads_running_takes_no_lock(runs_root):
 
 
 def test_the_page_carries_the_module_name_under_vicarius(vicarius):
+    """Under VICARIUS the page is named Sponge Screener, never by its standalone name."""
     page = vicarius.client.get("/", headers={"Accept": "text/html"})
     assert page.status == 200
     assert "<title>Sponge Screener</title>" in page.text
@@ -724,6 +726,7 @@ def test_the_page_carries_the_module_name_under_vicarius(vicarius):
 
 
 def test_watched_stretches_stay_in_their_run(vicarius, runs_root):
+    """Watched stretches go to the run's own watched.json and never show in another run."""
     set_initials(vicarius, RUN_A)
     answer = vicarius.client.post("/api/videos/watched", {"key": KEY_T1, "ranges": [[0, 10]], "duration": 100}, headers=in_run(RUN_A))
     assert answer.status == 200, answer.body
@@ -736,6 +739,7 @@ def test_watched_stretches_stay_in_their_run(vicarius, runs_root):
 
 
 def test_an_added_species_joins_only_its_run(vicarius, runs_root):
+    """An added species joins its run's list and guide, and the shipped guide stays as it was."""
     guide = runs_root.parent / "guide"
     guide.mkdir(exist_ok=True)
     (guide / "guide.json").write_text('{"species": []}', encoding="utf-8")
@@ -746,9 +750,13 @@ def test_an_added_species_joins_only_its_run(vicarius, runs_root):
     assert (runs_root / RUN_A / "custom_species.csv").is_file()
     other = vicarius.client.get("/api/species", headers=in_run(RUN_B)).json()
     assert code not in [item["code"] for item in other["species"]]
+    assert (guide / "guide.json").read_text(encoding="utf-8") == '{"species": []}'
+    assert [item["code"] for item in vicarius.client.get("/guide/guide.json", headers=in_run(RUN_A)).json()["species"]] == [code]
+    assert vicarius.client.get("/guide/guide.json", headers=in_run(RUN_B)).json()["species"] == []
 
 
 def test_export_choices_list_the_run_and_its_download_is_a_folder(vicarius, runs_root):
+    """Export choices list the run's own videos, and a run's export is a folder, not a download."""
     set_initials(vicarius, RUN_A)
     vicarius.client.post("/api/observations", observation(), headers=in_run(RUN_A))
     choices = vicarius.client.get("/api/export/choices", headers=in_run(RUN_A))
@@ -759,3 +767,211 @@ def test_export_choices_list_the_run_and_its_download_is_a_folder(vicarius, runs
     assert download.status == 404
     assert "folder in the run" in download.json()["error"]
     assert vicarius.client.get("/api/export/videos", headers=in_run(RUN_A)).json()["state"] == "idle"
+
+
+# ----- what a run writes, and where -----
+
+
+def write_shipped_guide(guide_dir: Path, species: list) -> bytes:
+    """Write the shipped guide.json with the given entries and return its bytes."""
+    guide_dir.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"species": species}).encode("utf-8")
+    (guide_dir / "guide.json").write_bytes(text)
+    return text
+
+
+ACAU_ENTRY = {"code": "ACAU", "name": "Aplysina cauliformis", "part": "1", "images": ["a.jpg", "b.jpg"]}
+
+
+def run_guide_names(running, run: str) -> dict:
+    """Return ``{code: name}`` of the guide a run sees."""
+    answer = running.client.get("/guide/guide.json", headers=in_run(run))
+    assert answer.status == 200, answer.body
+    return {item["code"]: item["name"] for item in answer.json()["species"]}
+
+
+def test_two_runs_that_make_one_code_for_two_species_keep_their_own_names(vicarius, runs_root, tmp_path):
+    """Two runs give CKUE to two different species; each run's guide keeps its own name and the shipped guide is untouched."""
+    shipped = write_shipped_guide(tmp_path / "guide", [ACAU_ENTRY])
+    first = vicarius.client.post("/api/species", {"name": "Cinachyrella kuekenthali"}, headers=in_run(RUN_A))
+    second = vicarius.client.post("/api/species", {"name": "Cliona kuekenthali"}, headers=in_run(RUN_B))
+    assert first.status == 200 and second.status == 200, (first.body, second.body)
+    assert first.json()["code"] == second.json()["code"] == "CKUE"
+    assert run_guide_names(vicarius, RUN_A) == {"ACAU": "Aplysina cauliformis", "CKUE": "Cinachyrella kuekenthali"}
+    assert run_guide_names(vicarius, RUN_B) == {"ACAU": "Aplysina cauliformis", "CKUE": "Cliona kuekenthali"}
+    names = {item["code"]: item["name"] for item in vicarius.client.get("/api/species", headers=in_run(RUN_A)).json()["species"]}
+    assert names["CKUE"] == "Cinachyrella kuekenthali"
+    assert (tmp_path / "guide" / "guide.json").read_bytes() == shipped
+    assert sorted(path.name for path in (tmp_path / "guide").iterdir()) == ["guide.json"]
+
+
+def test_a_photo_chosen_in_one_run_stays_in_that_run(vicarius, runs_root, tmp_path):
+    """A Compare photo chosen in run A is saved in run A's folder and never shows in run B."""
+    shipped = write_shipped_guide(tmp_path / "guide", [ACAU_ENTRY])
+    answer = vicarius.client.post("/api/guide/exemplar", {"code": "ACAU", "file": "b.jpg"}, headers=in_run(RUN_A))
+    assert answer.status == 200, answer.body
+    mine = {item["code"]: item["exemplar"] for item in answer.json()["species"]}
+    theirs = {item["code"]: item["exemplar"] for item in vicarius.client.get("/api/species", headers=in_run(RUN_B)).json()["species"]}
+    assert mine["ACAU"] == "b.jpg" and theirs["ACAU"] is None
+    assert json.loads((runs_root / RUN_A / "guide_exemplars.json").read_text(encoding="utf-8")) == {"ACAU": "b.jpg"}
+    assert not (runs_root / RUN_B / "guide_exemplars.json").exists()
+    assert not (tmp_path / "guide_exemplars.json").exists()
+    assert (tmp_path / "guide" / "guide.json").read_bytes() == shipped
+
+
+def test_a_run_photo_must_be_listed_in_the_shipped_guide(vicarius, runs_root, tmp_path):
+    """A run cannot choose a photo the shipped guide does not list, and nothing is written."""
+    write_shipped_guide(tmp_path / "guide", [ACAU_ENTRY])
+    answer = vicarius.client.post("/api/guide/exemplar", {"code": "ACAU", "file": "../../guide.json"}, headers=in_run(RUN_A))
+    assert answer.status == 400 and answer.json()["error"].startswith("file")
+    assert not (runs_root / RUN_A / "guide_exemplars.json").exists()
+
+
+def test_a_run_code_skips_the_codes_of_the_shipped_guide(vicarius, runs_root, tmp_path):
+    """A new code in a run never repeats a code the shipped guide gives to another species."""
+    write_shipped_guide(tmp_path / "guide", [{"code": "CINA", "name": "Cinachyra alloclada", "part": "", "images": []}])
+    answer = vicarius.client.post("/api/species", {"name": "Cinachyrella"}, headers=in_run(RUN_A))
+    assert answer.status == 200, answer.body
+    assert answer.json()["code"] == "CINB"
+    assert run_guide_names(vicarius, RUN_A) == {"CINA": "Cinachyra alloclada", "CINB": "Cinachyrella"}
+
+
+def test_a_run_guide_without_the_header_is_the_shipped_one(vicarius, runs_root, tmp_path):
+    """The guide asked for without a run is the shipped file, with no run's additions."""
+    shipped = write_shipped_guide(tmp_path / "guide", [ACAU_ENTRY])
+    vicarius.client.post("/api/species", {"name": "Cinachyrella"}, headers=in_run(RUN_A))
+    answer = vicarius.client.get("/guide/guide.json")
+    assert answer.status == 200 and answer.body == shipped
+
+
+def snapshot(root: Path, skip: tuple = ()) -> dict:
+    """Map every file and folder under root to its size and change time, leaving out the named folder names."""
+    found = {}
+    for folder, folders, files in os.walk(root):
+        folders[:] = [name for name in folders if name not in skip]
+        for name in [*folders, *files]:
+            path = Path(folder) / name
+            status = path.lstat()
+            found[str(path.relative_to(root))] = (status.st_size, status.st_mtime_ns)
+    return found
+
+
+# Folders of the clone a test run may change or that are too large to walk: environments,
+# git, byte code, and the browser tests' own output.
+CLONE_SKIP = ("env", ".venv-track", ".git", "__pycache__", ".pytest_cache", "out")
+CLONE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_no_run_time_write_reaches_the_code_folder(tmp_path, fake, monkeypatch):
+    """Every write route of a run leaves the code folder (its shipped guide included) and the clone exactly as they were."""
+    code = tmp_path / "code"
+    guide_dir = code / "data" / "guide"
+    write_shipped_guide(guide_dir, [ACAU_ENTRY])
+    (guide_dir / "ACAU").mkdir()
+    (guide_dir / "ACAU" / "b.jpg").write_bytes(PNG)
+    january = tmp_path / "january.csv"
+    january.write_text("Sponge Type,FileName\nAplysina cauliformis,%s\n" % KEY_T1.rsplit("/", 1)[1], encoding="utf-8")
+    monkeypatch.setenv("VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE", str(january))
+    monkeypatch.setenv("VICARIUS_LOCKS_PATH", str(tmp_path / "no-locks.json"))
+    runs_root = tmp_path / "inprocess"
+    make_run(runs_root, RUN_A)
+    for path in [*code.rglob("*"), code, january]:
+        path.chmod(0o555 if path.is_dir() else 0o444)
+    before_code, before_clone = snapshot(code), snapshot(CLONE_ROOT, CLONE_SKIP)
+    before_january = january.stat().st_mtime_ns
+    running = start_app(tmp_path, fake.url, runs_root=runs_root, guide_dir=guide_dir)
+    try:
+        run = in_run(RUN_A)
+        prefix = urllib.parse.quote(KEY_T1.rsplit("/", 1)[0] + "/", safe="")
+        calls = [
+            running.client.post("/api/settings", {"annotator": "LO"}, headers=run),
+            running.client.post("/api/species", {"name": "Cinachyrella"}, headers=run),
+            running.client.post("/api/guide/exemplar", {"code": "ACAU", "file": "b.jpg"}, headers=run),
+            running.client.post("/api/observations", observation(), headers=run),
+            running.client.post("/api/videos/watched", {"key": KEY_T1, "ranges": [[0, 10]], "duration": 100}, headers=run),
+            running.client.post("/api/export", {}, headers=run),
+            running.client.get("/api/coverage?prefix=" + prefix, headers=run),
+            running.client.get("/guide/guide.json", headers=run),
+            running.client.get("/guide/ACAU/b.jpg"),
+        ]
+        assert [answer.status for answer in calls] == [200, 200, 200, 201, 200, 200, 200, 200, 200], [answer.body[:200] for answer in calls]
+        coverage = calls[6].json()
+        assert coverage["has_reference"] is True
+        assert next(video for video in coverage["videos"] if video["key"] == KEY_T1)["reference"]["ACAU"] == 1
+    finally:
+        running.stop()
+        for path in [code, *code.rglob("*")]:
+            path.chmod(0o755 if path.is_dir() else 0o644)
+    assert snapshot(code) == before_code
+    assert snapshot(CLONE_ROOT, CLONE_SKIP) == before_clone
+    assert january.stat().st_mtime_ns == before_january
+    written = {path.name for path in (runs_root / RUN_A).iterdir()}
+    assert {"custom_species.csv", "custom_guide.json", "guide_exemplars.json", "watched.json", "exports"} <= written
+
+
+# ----- the January counts of a run -----
+
+
+def january_row(running, run: str) -> dict:
+    """Return the coverage answer of a run for the folder of KEY_T1."""
+    prefix = urllib.parse.quote(KEY_T1.rsplit("/", 1)[0] + "/", safe="")
+    answer = running.client.get("/api/coverage?prefix=" + prefix, headers=in_run(run))
+    assert answer.status == 200, answer.body
+    return answer.json()
+
+
+def test_every_run_reads_the_declared_january_file_in_place(vicarius, tmp_path, monkeypatch):
+    """Two runs read the one January file the environment names, with no copy in either run folder."""
+    january = tmp_path / "shared" / "reference_observations.csv"
+    january.parent.mkdir()
+    january.write_text("Sponge Type,FileName\nAplysina fulva,%s\n" % KEY_T1.rsplit("/", 1)[1], encoding="utf-8")
+    monkeypatch.setenv("VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE", str(january))
+    for run in (RUN_A, RUN_B):
+        page = january_row(vicarius, run)
+        assert page["has_reference"] is True and page["reference_note"] is None
+        row = next(video for video in page["videos"] if video["key"] == KEY_T1)
+        assert row["reference"]["AFUL"] == 1
+    assert sorted(path.name for path in january.parent.iterdir()) == ["reference_observations.csv"]
+
+
+def test_a_run_without_the_january_file_says_so_in_one_line(vicarius, tmp_path, monkeypatch):
+    """A missing January file gives the grid one line that names the file, and no J counts."""
+    missing = tmp_path / "nowhere" / "reference_observations.csv"
+    monkeypatch.setenv("VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE", str(missing))
+    page = january_row(vicarius, RUN_A)
+    assert page["has_reference"] is False
+    assert page["reference_note"] == f"No January counts: Sponge Screener reads them from {missing}, which does not exist."
+    assert "\n" not in page["reference_note"]
+    assert all(video["reference"] is None for video in page["videos"])
+
+
+def test_a_run_ignores_a_january_copy_in_its_own_folder(vicarius, runs_root, tmp_path, monkeypatch):
+    """A run reads only the declared file, so a stray copy in the run folder changes nothing."""
+    monkeypatch.setenv("VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE", str(tmp_path / "absent.csv"))
+    (runs_root / RUN_A / "reference_observations.csv").write_text(
+        "Sponge Type,FileName\nAplysina fulva,%s\n" % KEY_T1.rsplit("/", 1)[1], encoding="utf-8"
+    )
+    assert january_row(vicarius, RUN_A)["has_reference"] is False
+
+
+@pytest.mark.parametrize("value", ["relative/reference.csv", "reference_observations.csv", "~/reference.csv"])
+def test_a_bad_january_location_is_refused_with_its_variable(vicarius, monkeypatch, value):
+    """A January location that is not an absolute path answers 400 naming the variable."""
+    monkeypatch.setenv("VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE", value)
+    prefix = urllib.parse.quote(KEY_T1.rsplit("/", 1)[0] + "/", safe="")
+    answer = vicarius.client.get("/api/coverage?prefix=" + prefix, headers=in_run(RUN_A))
+    assert answer.status == 400
+    assert answer.json()["error"].startswith("VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE")
+
+
+def test_a_run_export_to_a_missing_folder_is_refused(vicarius, runs_root, tmp_path):
+    """A run whose settings.json names an export folder that does not exist gets a 400, and nothing is logged."""
+    set_initials(vicarius, RUN_A)
+    vicarius.client.post("/api/observations", observation(), headers=in_run(RUN_A))
+    settings = json.loads((runs_root / RUN_A / "settings.json").read_text(encoding="utf-8"))
+    settings["export_root"] = str(tmp_path / "missing")
+    (runs_root / RUN_A / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    answer = vicarius.client.post("/api/export", {}, headers=in_run(RUN_A))
+    assert answer.status == 400, answer.body
+    assert not (tmp_path / "missing").exists()
+    assert all(row["action"] != "export" for row in project(runs_root / RUN_A)["access_log"])

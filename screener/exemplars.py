@@ -2,7 +2,7 @@
 
 import json
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from screener.custom_species import replace_file
 
@@ -27,20 +27,23 @@ def load_exemplars(data_dir: Path) -> Dict[str, str]:
     return {code: name for code, name in stored.items() if isinstance(code, str) and isinstance(name, str)}
 
 
-def choose_exemplar(data_dir: Path, code: Any, file_name: Any) -> None:
+def choose_exemplar(data_dir: Path, code: Any, file_name: Any, guide_file: Optional[Path] = None) -> None:
     """Save the photo that stands for a species.
 
     Args:
-        data_dir: The data folder.
+        data_dir: The data folder, or a VICARIUS run folder; guide_exemplars.json goes in it.
         code: The species code.
         file_name: A photo the guide lists for that species.
+        guide_file: The guide.json that lists the photos, read only; None means
+            ``<data_dir>/guide/guide.json``.
 
     Raises:
         ValueError: Starting with ``file:`` when the guide does not list that photo.
         OSError: When the file cannot be written.
     """
+    source = Path(guide_file) if guide_file is not None else Path(data_dir) / "guide" / "guide.json"
     try:
-        guide = json.loads((Path(data_dir) / "guide" / "guide.json").read_text(encoding="utf-8"))
+        guide = json.loads(source.read_text(encoding="utf-8"))
         images = next(item["images"] for item in guide["species"] if isinstance(item, dict) and item.get("code") == code)
     except (OSError, ValueError, KeyError, TypeError, StopIteration) as error:
         raise ValueError(f"file: the guide has no photos for {code!r}") from error

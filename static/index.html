@@ -46,10 +46,10 @@
                title="Type your initials. Under VICARIUS the field starts on your sign-in, and Sponge Screener writes them into the Annotator column of every sighting.">
       </label>
       <button id="coverage-toggle" type="button" class="button" aria-expanded="false" aria-controls="coverage"
-              title="Open the coverage grid of the 8 target species in every video of the open folder. Sponge Screener shows each count beside the January count and the percent of each video watched.">Coverage</button>
+              title="Open the coverage grid of the target species in every video of the open folder. Sponge Screener shows each count beside the January count and the percent of each video watched.">Coverage</button>
       <button id="export" type="button" class="button"
               aria-expanded="false" aria-controls="export-picker"
-              title="Choose the sites and videos to export, then download one zip with the tables, tracks, frames, crops and videos with each ID drawn on its sponge. Under VICARIUS, Sponge Screener also writes the package to spongeGroundTruth_&lt;YYYYMMDD&gt; in the run's exports folder, or the export_root set in settings.json.">Export</button>
+              title="Choose the sites and videos, then download one zip with the tables, tracks, frames, crops and the videos with each ID drawn on. Under VICARIUS, Sponge Screener also writes the package into the run's exports folder.">Export</button>
       <button id="guide-toggle" type="button" class="button" aria-expanded="false" aria-controls="guide"
               title="Open the species guide, with reference photos and the ID guide description of each species. The I key opens and closes it too.">Guide</button>
       <button id="help-toggle" type="button" class="button button-icon" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="help"
@@ -317,7 +317,7 @@
              aria-label="Resize the Review list" title="Drag to resize. Double-click for the default size."></div>
         <div class="panel-head">
           <h2 class="panel-title">Review</h2>
-          <span id="to-label-count" class="count" title="The number of points to review across every video, each waiting for a species. A click on one in the list opens its video at that moment with the wheel on it.">0</span>
+          <span id="to-label-count" class="count" title="Sponge Screener counts the points across every video that still wait for a species. Click one in the list to open its video at that moment with the wheel on it.">0</span>
         </div>
         <div class="panel-scroll">
           <ul id="to-label" class="rows" aria-label="Points to review"></ul>
@@ -343,7 +343,7 @@
             </thead>
             <tbody id="tally-rows"></tbody>
           </table>
-          <p id="tally-total" class="empty" title="The number of sightings saved so far, across every video, and the points that still wait for a species.">0 sightings across all videos. 0 points to review.</p>
+          <p id="tally-total" class="empty" title="Sponge Screener counts the sightings saved across every video and the points that still wait for a species.">0 sightings across all videos. 0 points to review.</p>
           <p id="tally-empty" class="empty" hidden>The tally did not load.</p>
         </div>
       </section>

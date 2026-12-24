@@ -3,6 +3,19 @@
  * it without a browser.
  */
 
+/** Where a browser keeps the videos left out of the export; a VICARIUS run adds its name. */
+export const EXPORT_UNCHECKED_STORAGE = 'export-unchecked';
+
+/**
+ * Name the browser storage key of the videos left out of the export.
+ * @param {?string} run The open VICARIUS run, or null standalone.
+ * @returns {string} export-unchecked standalone, or export-unchecked:<run> for a run, so
+ *   two runs open in one browser never share their choices.
+ */
+export function exportUncheckedKey(run) {
+  return run ? `${EXPORT_UNCHECKED_STORAGE}:${run}` : EXPORT_UNCHECKED_STORAGE;
+}
+
 /**
  * Group the videos on offer by site, keeping their order.
  * @param {Array<{key: string, site: string}>} videos The videos with sightings.

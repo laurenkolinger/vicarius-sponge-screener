@@ -143,6 +143,19 @@ export function targetCell(count, reference, watched, review) {
 }
 
 /**
+ * Word the lines under the coverage grid.
+ * @param {{has_reference: boolean, reference_note: ?string}} page The coverage answer.
+ * @returns {Array<string>} The legend, after the note that the January file is missing
+ *   when the server sent one.
+ */
+export function coverageNotes(page) {
+  const legend = page.has_reference
+    ? 'J: January count. Amber: January logged it, nothing tagged. none: fully watched, none tagged.'
+    : 'none: fully watched, none tagged.';
+  return page.reference_note ? [page.reference_note, legend] : [legend];
+}
+
+/**
  * Shorten a video name to its site and transect.
  * @param {string} name The file name, such as TCRMP20241018_video_BIT_T1.MP4.
  * @returns {string} The label, such as BIT T1, or the name when it has another form.

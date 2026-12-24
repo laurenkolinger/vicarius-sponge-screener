@@ -101,3 +101,24 @@ def test_work_root_default_matches_the_shipped_ini(contract):
     (work_root,) = [item for item in contract["parameters"] if item["name"] == "work_root"]
     ini = (config.config_dir() / "vicarius.ini").read_text(encoding="utf-8")
     assert f"work_root = {work_root['default']}" in ini
+
+
+def test_january_reference_location_matches_the_code(contract):
+    """The January file a run reads is declared once in module.yaml, with the same variable and default as the code."""
+    location = contract["locations"]["january_reference"]
+    assert location["env"] == config.REFERENCE_ENV
+    assert location["default"] == config.DEFAULT_REFERENCE_FILE
+    assert location["kind"] == "input"
+
+
+def test_january_reference_default_and_override(monkeypatch, tmp_path):
+    """The variable overrides the default; unset, the run reads the declared default; a relative value is refused."""
+    monkeypatch.delenv(config.REFERENCE_ENV, raising=False)
+    assert str(config.reference_file()) == config.DEFAULT_REFERENCE_FILE
+    monkeypatch.setenv(config.REFERENCE_ENV, str(tmp_path / "january.csv"))
+    assert config.reference_file() == tmp_path / "january.csv"
+    monkeypatch.setenv(config.REFERENCE_ENV, "")
+    assert str(config.reference_file()) == config.DEFAULT_REFERENCE_FILE
+    monkeypatch.setenv(config.REFERENCE_ENV, "january.csv")
+    with pytest.raises(ValueError, match=config.REFERENCE_ENV):
+        config.reference_file()
