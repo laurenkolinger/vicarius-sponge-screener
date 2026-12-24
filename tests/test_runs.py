@@ -711,3 +711,51 @@ def test_a_step_that_already_reads_running_takes_no_lock(runs_root):
         assert time.monotonic() - started < LOCK_WAIT_SECONDS
     finally:
         holder.stop()
+
+
+# ----- the standalone features inside a run -----
+
+
+def test_the_page_carries_the_module_name_under_vicarius(vicarius):
+    page = vicarius.client.get("/", headers={"Accept": "text/html"})
+    assert page.status == 200
+    assert "<title>Sponge Screener</title>" in page.text
+    assert "Sponge Lab by VICAR" not in page.text
+
+
+def test_watched_stretches_stay_in_their_run(vicarius, runs_root):
+    set_initials(vicarius, RUN_A)
+    answer = vicarius.client.post("/api/videos/watched", {"key": KEY_T1, "ranges": [[0, 10]], "duration": 100}, headers=in_run(RUN_A))
+    assert answer.status == 200, answer.body
+    assert answer.json()["watched"]["percent"] == 10
+    assert (runs_root / RUN_A / "watched.json").is_file()
+    assert not (runs_root / RUN_B / "watched.json").exists()
+    other = vicarius.client.post("/api/videos/watched", {"key": KEY_T1, "ranges": [], "duration": 100}, headers=in_run(RUN_B))
+    assert other.status == 200, other.body
+    assert other.json()["watched"]["percent"] == 0
+
+
+def test_an_added_species_joins_only_its_run(vicarius, runs_root):
+    guide = runs_root.parent / "guide"
+    guide.mkdir(exist_ok=True)
+    (guide / "guide.json").write_text('{"species": []}', encoding="utf-8")
+    answer = vicarius.client.post("/api/species", {"name": "Cinachyrella"}, headers=in_run(RUN_A))
+    assert answer.status == 200, answer.body
+    code = answer.json()["code"]
+    assert code in [item["code"] for item in answer.json()["species"]]
+    assert (runs_root / RUN_A / "custom_species.csv").is_file()
+    other = vicarius.client.get("/api/species", headers=in_run(RUN_B)).json()
+    assert code not in [item["code"] for item in other["species"]]
+
+
+def test_export_choices_list_the_run_and_its_download_is_a_folder(vicarius, runs_root):
+    set_initials(vicarius, RUN_A)
+    vicarius.client.post("/api/observations", observation(), headers=in_run(RUN_A))
+    choices = vicarius.client.get("/api/export/choices", headers=in_run(RUN_A))
+    assert choices.status == 200, choices.body
+    assert [video["key"] for video in choices.json()["videos"]] == [KEY_T1]
+    assert vicarius.client.get("/api/export/choices", headers=in_run(RUN_B)).json()["videos"] == []
+    download = vicarius.client.get(f"/api/export/download?run={RUN_A}")
+    assert download.status == 404
+    assert "folder in the run" in download.json()["error"]
+    assert vicarius.client.get("/api/export/videos", headers=in_run(RUN_A)).json()["state"] == "idle"
