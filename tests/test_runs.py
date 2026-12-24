@@ -219,6 +219,30 @@ def test_record_export_marks_the_step_and_logs_the_export(runs_root):
     assert len(after["access_log"]) == 2
 
 
+# The code block the desktop launcher writes into a run's project.json when it
+# starts the run: which code the run used. The screener never writes it.
+LAUNCHER_CODE_BLOCK = {
+    "repository": "/mnt/rip/vicarius_drive/vicarius/modules/sponge_screener/github_repo",
+    "branch": "main",
+    "commit": "f251c3ac6b949d79c78db29fca4d277ed40e5675",
+    "dirty": False,
+    "module_version": "1.3.0",
+    "desktop_commit": None,
+    "desktop_commit_error": "The desktop could not read its own commit.",
+}
+
+
+def test_step_and_export_writes_keep_the_launchers_code_block(runs_root):
+    """Every key of the code block the desktop wrote survives the screener's own writes, unchanged."""
+    path = runs_root / RUN_A / "project.json"
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["code"] = dict(LAUNCHER_CODE_BLOCK)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    assert runstate.mark_step(path, 1, "Screen videos", "running", now=STAMP) is True
+    assert runstate.record_export(path, "LO", "spongeGroundTruth_20261027", 1, now=STAMP) is True
+    assert json.loads(path.read_text(encoding="utf-8"))["code"] == LAUNCHER_CODE_BLOCK
+
+
 def test_record_export_without_initials_logs_no_row(runs_root):
     path = runs_root / RUN_A / "project.json"
     runstate.record_export(path, "", "spongeGroundTruth_20261027", 4, now=STAMP)
