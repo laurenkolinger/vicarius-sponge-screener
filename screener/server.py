@@ -29,7 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
-from screener import config, lock_status, lockgate
+from screener import codeinfo, config, lock_status, lockgate
 from screener.config import KEY_PREFIX, MAX_BODY_BYTES, PLAYABLE_EXTENSIONS, TALLY_TARGET, TRACK_PYTHON, TRACK_WORKER, VERSION
 from screener.convert import Converter, ConvertError, ConvertStatus
 from screener.export import ExportError, export_package
@@ -1481,9 +1481,23 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_file(target, CONTENT_TYPES.get(extension_of(name), BINARY_TYPE), None, False, NO_CACHE)
 
     def _get_health(self, rest: str, query: Dict[str, List[str]]) -> None:
-        """Answer the health check: the version, whether VICARIUS has the module locked, and whether it keeps runs."""
+        """Answer the health check: the running code, whether VICARIUS has the module locked, and whether it keeps runs.
+
+        The version, commit and contract were read once when the server was
+        made, so this answer opens no file, runs no git and loads no model.
+        """
         app = self.server.app
-        self._send_json(HTTP_OK, {"ok": True, "version": VERSION, "locked": lock_status.is_locked(), "runs": app.runs is not None})
+        code = codeinfo.running_code()
+        self._send_json(HTTP_OK, {
+            "ok": True,
+            "status": "ok",
+            "module": lock_status.MODULE_SLUG,
+            "version": VERSION,
+            "commit": code["commit"],
+            "contract": code["contract"],
+            "locked": lock_status.is_locked(),
+            "runs": app.runs is not None,
+        })
 
     def _post_project_open(self, rest: str, query: Dict[str, List[str]]) -> None:
         """Check the run folder VICARIUS opened the window with and answer the run's name."""
@@ -1648,6 +1662,7 @@ def make_server(app: ScreenerApp, host: str, port: int) -> ThreadingHTTPServer:
         raise ValueError(f"host: expected {' or '.join(LOOPBACK_HOSTS)}, got {host!r}; the server listens on loopback only")
     if isinstance(port, bool) or not isinstance(port, int) or not 0 <= port <= 65535:
         raise ValueError(f"port: expected a whole number from 0 to 65535, got {port!r}")
+    codeinfo.running_code()  # read the version, commit and contract once, before any health request
     server = _ScreenerServer((host, port), _Handler)
     server.app = app
     app.port = server.server_address[1]

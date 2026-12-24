@@ -13,6 +13,7 @@ import http.client
 import importlib.util
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -299,7 +300,11 @@ def test_health(running: Running, capsys):
     assert answer.status == 200
     assert answer.headers["Content-Type"].startswith("application/json")
     assert int(answer.headers["Content-Length"]) == len(answer.body)
-    assert answer.json() == {"ok": True, "version": config.VERSION, "locked": False, "runs": False}
+    body = answer.json()
+    commit = body.pop("commit")
+    assert commit is None or re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", commit)
+    assert body == {"ok": True, "status": "ok", "module": "sponge_screener", "version": config.VERSION,
+                    "contract": 2, "locked": False, "runs": False}
     wait_for(lambda: "GET /api/health 200 " in capsys.readouterr().err, "the request log line")
 
 
