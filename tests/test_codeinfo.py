@@ -65,6 +65,21 @@ def test_commit_is_a_full_id_or_none_outside_a_checkout(tmp_path):
     assert codeinfo.read_commit(tmp_path) is None
 
 
+def checkout_head():
+    """Return the commit `git rev-parse HEAD` names for the clone, or None outside a checkout."""
+    reply = subprocess.run(["git", "-C", str(PROJECT_ROOT), "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+    return reply.stdout.strip() if reply.returncode == 0 else None
+
+
+def test_commit_is_the_checkouts_head():
+    """read_commit and running_code name the very commit git has checked out, never None in a checkout."""
+    head = checkout_head()
+    if head is None:
+        pytest.skip("the tests run outside a git checkout")
+    assert codeinfo.read_commit(PROJECT_ROOT) == head
+    assert codeinfo.running_code()["commit"] == head
+
+
 def test_commit_is_none_when_git_is_missing_or_hangs(tmp_path, monkeypatch):
     assert codeinfo.read_commit(PROJECT_ROOT, git_bin=str(tmp_path / "no-such-git")) is None
 

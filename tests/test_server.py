@@ -27,7 +27,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 
-from screener import config
+from screener import codeinfo, config
 from screener import relay as relay_module
 from screener.keys import cache_id, quote_key
 from screener.server import ScreenerApp, make_server
@@ -303,6 +303,7 @@ def test_health(running: Running, capsys):
     body = answer.json()
     commit = body.pop("commit")
     assert commit is None or re.fullmatch(r"[0-9a-f]{40}([0-9a-f]{24})?", commit)
+    assert commit == codeinfo.running_code()["commit"]
     assert body == {"ok": True, "status": "ok", "module": "sponge_screener", "version": config.VERSION,
                     "contract": 2, "locked": False, "runs": False}
     wait_for(lambda: "GET /api/health 200 " in capsys.readouterr().err, "the request log line")
