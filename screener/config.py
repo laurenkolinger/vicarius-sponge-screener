@@ -7,7 +7,10 @@ an unexplained literal.
 import os
 from pathlib import Path
 
-VERSION = "1.2.0"
+from screener.codeinfo import read_version
+
+# The version is written once, on the version: line of module.yaml.
+VERSION = read_version()
 
 APP_ROOT = Path(__file__).resolve().parent.parent
 
