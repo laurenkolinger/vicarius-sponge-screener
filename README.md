@@ -2,7 +2,7 @@
 
 Sponge Screener lets a person build sponge ground truth from TCRMP transect video, one click and one species pick per sighting.
 
-- Tags: TCRMP, AI (working tags) | Version: 1.4.1 | Status: draft VICARIUS module | Owner: Lauren K Olinger
+- Tags: TCRMP, AI (working tags) | Version: 1.4.2 | Status: draft VICARIUS module | Owner: Lauren K Olinger
 - Repo: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener) (public) | Related studies: none yet
 
 ## What it does and why it exists
@@ -36,7 +36,7 @@ Each run keeps these settings. They are set in the window or in the file named, 
 | `annotator` | string | none | Type your initials in the Annotator field. VICARIUS fills them in from your sign-in; Sponge Screener writes them to every sighting and blocks saves without initials. |
 | `pins` | list | ACAU, AFUL, CDEL, MLAE, CPLI, ACRA, ACOM, XMUT | Pin up to ten species to the number keys 1 to 9 and 0. Sponge Screener counts every pinned species with no sighting as absent when a video is marked done; each run keeps its own pins in `settings.json`. |
 | `export_root` | string | `exports` in the run folder | Set `export_root` in the run's `settings.json` to send packages to another folder, such as a synced OnDeck folder. Sponge Screener writes each package as `spongeGroundTruth_<YYYYMMDD>` inside it. |
-| `work_root` | string | `/mnt/tear/sponge_screener` | Set `work_root` in [config/vicarius.ini](config/vicarius.ini) to move the video cache, capped at 60 GB. Sponge Screener rejects folders inside the module directory (the drive sync copies those) and folders on unmounted disks. |
+| `work_root` | string | `/mnt/rip/vicarius_data/sponge_screener` | Set `work_root` in [config/vicarius.ini](config/vicarius.ini), or the variable `VICARIUS_SPONGE_SCREENER_WORK_ROOT`, to move the video cache, capped at 60 GB. Sponge Screener rejects folders inside the module directory (the drive sync copies those) and folders on unmounted disks. |
 
 ## Outputs and data-dictionary entries
 
@@ -149,7 +149,7 @@ The full-screen button in the transport row and the F key fill the screen with t
 
 - The Annotator field is red, videos do not open and saves fail with `annotator: empty`: nobody has typed initials in this run yet, and the window was opened without a valid `initials` parameter (two to four letters; VICARIUS also accepts one letter, which the page ignores). Type your initials, then open the video again.
 - The window says to open it from a run: it was opened on port 5098 without `?project_dir=`. Open the run from the Sponge Screener card on the VICARIUS desktop.
-- `screener: could not start: work_root: ... is that disk mounted?`: the work folder in [config/vicarius.ini](config/vicarius.ini) does not exist and its parent is not a mounted disk (an unmounted `/mnt/tear` is an empty folder on the system disk). Mount `/mnt/tear`, or create another work folder by hand off the synced drive and name it there.
+- `screener: could not start: work_root: ... is that disk mounted?`: the work folder in [config/vicarius.ini](config/vicarius.ini) does not exist and its parent is not a mounted disk (an unmounted disk is an empty folder on the system disk). The default, the module's data folder `/mnt/rip/vicarius_data/sponge_screener`, is made by the platform's drive layout tool (`tools/drive_layout/drive_layout.py ensure-module` in the VICARIUS repository); to use another place, create a work folder off the synced drive and name it there.
 - `tracks: tracking is off` at start: `.venv-track/` is missing; build it as in Resume from cold, or screen without tracks.
 - Port 5098 is also the default of the voyager_tools smoke-test host (`standalone_app.py`), which the platform never starts; if something else holds 5098, VICARIUS opens that instead of the screener.
 - Tracking needs texture. Over bare sand, in murky water, or when the camera turns fast, a track stops early, and it can slide off its sponge for a second or two before it stops. A low score alone does not mean the track is wrong, because the score also drops when the view of a sponge changes as the camera passes over it. A sponge that leaves the picture and comes back gets a track only for the stretch around its sighting.
@@ -241,11 +241,11 @@ same time.
 Everything below assumes the lab server and the clone at `/mnt/rip/vicarius_drive/vicarius/modules/sponge_screener/github_repo`.
 
 1. Interpreter: the app runs on the system Python, `/usr/bin/python3` (3.9 or newer), with no packages. FFmpeg and ffprobe come from `/usr/bin`.
-2. Work folder: `config/vicarius.ini` names `work_root` (default `/mnt/tear/sponge_screener`); the screener creates `work_root/cache` on start. The work folder must exist already or sit directly on a mounted disk.
+2. Work folder: `config/vicarius.ini` names `work_root` (default `/mnt/rip/vicarius_data/sponge_screener`, the module's data folder); the screener creates `work_root/cache` on start. The work folder must exist already or sit directly on a mounted disk; the drive layout tool makes the default one.
 3. Tracking (optional): `/usr/bin/python3 -m venv .venv-track` then `.venv-track/bin/pip install -r requirements-track.txt` (OpenCV contrib build and numpy). On a Python without ensurepip, make it with `--without-pip` and install with another pip: `<other python> -m pip --python .venv-track/bin/python install -r requirements-track.txt`.
 4. Test environment: `/usr/bin/python3 -m venv env` and `env/bin/pip install -r requirements.txt` (pytest and PyYAML), or the `--without-pip` route above with `env/bin/python`.
 5. Run: open a run from the VICARIUS desktop, or `scripts/launch_sponge_screener.sh 5098`.
-6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.4.1", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
+6. Check success: `curl -s http://127.0.0.1:5098/api/health` answers `{"ok": true, "status": "ok", "module": "sponge_screener", "version": "1.4.2", "commit": "<full commit id>", "contract": 2, "locked": false, "runs": true}`. After the first sighting, the run folder holds `observations.csv` with one row, one file in `frames/` and one in `crops/`, `settings.json` with the annotator, and `project.json` with step 1 `running`.
 
 Run folder layout:
 

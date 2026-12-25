@@ -13,6 +13,7 @@ import pytest
 
 from screener import config
 from screener.species import PIN_KEYS, default_pins, load_species
+from screener.vicarius import WORK_ROOT_ENV
 
 # PyYAML is in requirements.txt; a bare system Python without it skips this file with a reason.
 yaml = pytest.importorskip("yaml", reason="PyYAML is not installed; env/bin/pip install -r requirements.txt")
@@ -101,6 +102,32 @@ def test_work_root_default_matches_the_shipped_ini(contract):
     (work_root,) = [item for item in contract["parameters"] if item["name"] == "work_root"]
     ini = (config.config_dir() / "vicarius.ini").read_text(encoding="utf-8")
     assert f"work_root = {work_root['default']}" in ini
+
+
+def test_work_root_location_matches_the_code_and_the_shipped_ini(contract):
+    """The work folder is declared once in module.yaml, in the module's data folder, with the variable the code reads."""
+    location = contract["locations"]["work_root"]
+    (work_root,) = [item for item in contract["parameters"] if item["name"] == "work_root"]
+    assert location["env"] == WORK_ROOT_ENV
+    assert location["default"] == work_root["default"] == "/mnt/rip/vicarius_data/sponge_screener"
+    assert location["kind"] == "data"
+
+
+def test_no_file_names_the_old_tear_folder():
+    """The cache left /mnt/tear/sponge_screener; no committed text file names it as a place any more."""
+    old = "/mnt/tear/sponge_screener"
+    skipped_parts = {".git", "env", ".venv-track", "data", "cache", "node_modules", "__pycache__"}
+    offenders = []
+    for path in PROJECT_ROOT.rglob("*"):
+        if not path.is_file() or skipped_parts & set(path.relative_to(PROJECT_ROOT).parts):
+            continue
+        if path.suffix not in {".py", ".md", ".yaml", ".ini", ".sh", ".txt", ".mjs", ".js", ".html"}:
+            continue
+        if path == Path(__file__).resolve():
+            continue
+        if old in path.read_text(encoding="utf-8", errors="replace"):
+            offenders.append(str(path.relative_to(PROJECT_ROOT)))
+    assert offenders == []
 
 
 def test_january_reference_location_matches_the_code(contract):

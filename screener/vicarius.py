@@ -6,15 +6,17 @@ and the bucket listing go to a work folder off the synced drive, named in
 ``config/vicarius.ini``:
 
     [vicarius]
-    work_root = /mnt/tear/sponge_screener
+    work_root = /mnt/rip/vicarius_data/sponge_screener
     # runs_root = <module folder>/inprocess   (optional; this is the default)
 
-The work folder must already exist, or its parent must be a mount point, so
-an unmounted disk is refused rather than filled in on the system disk: an
-unmounted /mnt/tear is an empty folder on the system disk, not a mount point,
-and the work folder made on the mounted disk is not there. A work folder
-inside the module folder is refused, because the drive sync copies everything
-there.
+The variable VICARIUS_SPONGE_SCREENER_WORK_ROOT, when set, names the work
+folder in place of the file's value. The work folder must already exist, or
+its parent must be a mount point, so an unmounted disk is refused rather than
+filled in on the system disk: an unmounted disk is an empty folder on the
+system disk, not a mount point, and the work folder made on the mounted disk
+is not there. The module's data folder in the data home is made by the
+platform's drive layout tool, never by the screener. A work folder inside the
+module folder is refused, because the drive sync copies everything there.
 """
 
 import configparser
@@ -22,10 +24,12 @@ import os
 import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Union
 
 SECTION = "vicarius"
 WORK_ROOT_KEY = "work_root"
+WORK_ROOT_ENV = "VICARIUS_SPONGE_SCREENER_WORK_ROOT"
+ENVIRONMENT_SOURCE = "the environment"
 RUNS_ROOT_KEY = "runs_root"
 CACHE_FOLDER = "cache"
 RUNS_FOLDER = "inprocess"
@@ -50,13 +54,13 @@ class VicariusPaths:
     cache_dir: Path
 
 
-def _absolute_folder(raw: Any, key: str, source: Path) -> Path:
+def _absolute_folder(raw: Any, key: str, source: Union[Path, str]) -> Path:
     """Check one folder setting from the ini file.
 
     Args:
         raw: The text from the file.
         key: The setting name, for messages.
-        source: The ini file, for messages.
+        source: The ini file, or the environment, for messages.
 
     Returns:
         The folder as an absolute, normalized path.
@@ -85,7 +89,9 @@ def load_vicarius_paths(ini_path: Path, module_dir: Path) -> VicariusPaths:
 
     Returns:
         The runs folder (``runs_root``, default ``<module_dir>/inprocess``)
-        and the cache folder (``<work_root>/cache``).
+        and the cache folder (``<work_root>/cache``). A non-blank
+        VICARIUS_SPONGE_SCREENER_WORK_ROOT names the work folder in place of
+        the file's ``work_root``, which must still be present and valid.
 
     Raises:
         VicariusConfigError: When the file is missing or unreadable, has no
@@ -109,11 +115,14 @@ def load_vicarius_paths(ini_path: Path, module_dir: Path) -> VicariusPaths:
     if WORK_ROOT_KEY not in settings:
         raise VicariusConfigError(f"{WORK_ROOT_KEY}: missing from [{SECTION}] in {source}")
     work_root = _absolute_folder(settings.get(WORK_ROOT_KEY), WORK_ROOT_KEY, source)
+    override = os.environ.get(WORK_ROOT_ENV, "")
+    if override.strip():
+        work_root = _absolute_folder(override, WORK_ROOT_ENV, ENVIRONMENT_SOURCE)
     module = Path(os.path.abspath(module_dir))
     if work_root == module or module in work_root.parents:
         raise VicariusConfigError(
             f"{WORK_ROOT_KEY}: {work_root} is inside the module folder {module}, which the drive sync copies; "
-            "name a folder off the synced drive, such as /mnt/tear/sponge_screener"
+            "name a folder off the synced drive, such as /mnt/rip/vicarius_data/sponge_screener"
         )
     if not work_root.is_dir() and not os.path.ismount(work_root.parent):
         raise VicariusConfigError(
