@@ -15,7 +15,7 @@ display_name: "Sponge Screener"   # working name, waiting for Lauren
 tags: ["TCRMP", "AI"]             # working tags, waiting for Lauren
 hidden: false
 hidden_reason: ""
-version: "1.4.1"                  # the only place the version is written; screener/codeinfo.py reads it
+version: "1.4.2"                  # the only place the version is written; screener/codeinfo.py reads it
 contract: 2
 description: "Sponge Screener builds sponge ground truth from TCRMP transect video streamed from the public uviai bucket. A person clicks a sponge and picks its species in a wheel; the screener saves a table row, the full frame and a crop, follows the sponge through the video, and exports a dated package for OnDeck AI."
 author: "Lauren K Olinger"
@@ -26,7 +26,7 @@ inputs:
   - name: "transect_videos"
     type: "file"
     formats: [".mp4", ".m4v", ".mov", ".mts", ".m2t", ".avi", ".mxf", ".wmv"]
-    location: "the public uviai S3 bucket (https://uviai.s3.us-west-2.amazonaws.com), prefix TCRMP_video_ondeck/, streamed read only; chunks and converted copies are cached under the work folder of config/vicarius.ini (default /mnt/tear/sponge_screener/cache)"
+    location: "the public uviai S3 bucket (https://uviai.s3.us-west-2.amazonaws.com), prefix TCRMP_video_ondeck/, streamed read only; chunks and converted copies are cached under the work folder of config/vicarius.ini (default /mnt/rip/vicarius_data/sponge_screener/cache)"
     required: true
     description: "TCRMP transect videos, named TCRMP{YYYYMMDD}_video_{SITECODE}_T{N}.{ext}. Chrome plays MP4, M4V and MOV directly; the screener converts the archive formats (AVCHD, HDV, DV, MXF, WMV) with FFmpeg before they play."
   - name: "species_list"
@@ -90,7 +90,7 @@ parameters:
     description: "Set export_root in the run's settings.json to send packages to another folder, such as a synced OnDeck folder. Sponge Screener writes each package as spongeGroundTruth_<YYYYMMDD> inside it."
   - name: "work_root"
     type: "string"
-    default: "/mnt/tear/sponge_screener"
+    default: "/mnt/rip/vicarius_data/sponge_screener"
     required: false
     description: "Set work_root in config/vicarius.ini to move the video cache, capped at 60 GB. Sponge Screener rejects folders inside the module directory (the drive sync copies those) and folders on unmounted disks."
 
@@ -128,6 +128,11 @@ locations:
     default: "/mnt/rip/vicarius_drive/vicarius"
     kind: "config"
     purpose: "The platform tree Sponge Screener reads for the module lock registry, _METADATA/module_locks.json."
+  work_root:
+    env: "VICARIUS_SPONGE_SCREENER_WORK_ROOT"
+    default: "/mnt/rip/vicarius_data/sponge_screener"
+    kind: "data"
+    purpose: "Sponge Screener's data folder, never synced: the video chunk cache, converted copies and bucket listing in its cache/ subfolder, capped at 60 GB. The default is work_root in config/vicarius.ini, and Sponge Screener refuses to start when the folder does not exist instead of making it."
   january_reference:
     env: "VICARIUS_SPONGE_SCREENER_JANUARY_REFERENCE"
     default: "/mnt/rip/vicarius_data/sponge_screener/reference_observations.csv"
@@ -177,4 +182,4 @@ notes: |
   - Timestamps in LoggedAt, FirstOpened and MarkedDone are UTC, the convention
     of the January 2026 package sent to OnDeck AI.
   - The video cache never sits on the synced drive: config/vicarius.ini names
-    the work folder (default /mnt/tear/sponge_screener).
+    the work folder (default /mnt/rip/vicarius_data/sponge_screener).

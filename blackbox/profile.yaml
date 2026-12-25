@@ -41,11 +41,12 @@ expose:
 production:
   guard:
     - {path: /mnt/rip/vicarius_drive/vicarius/modules/sponge_screener/inprocess, depth: 3}
-    - {path: /mnt/tear/sponge_screener, depth: 2}
+    - {path: /mnt/rip/vicarius_data/sponge_screener, depth: 2}
     - {path: /mnt/rip/vicarius_drive/vicarius/_METADATA/module_locks.json, depth: 0}
   forbidden_roots:
     - /mnt/rip/vicarius_drive
     - /mnt/tear
+    - /mnt/rip/vicarius_data
     - /mnt/rip/chain_build
   readonly_allow:
     - /usr/bin

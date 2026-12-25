@@ -1,7 +1,7 @@
 """Tests for VICARIUS mode: config/vicarius.ini, the --vicarius options of screener.py, and the launch script.
 
 Every test writes its own ini file under a temporary folder, so no test
-creates anything under /mnt/tear or the real inprocess folder. The end-to-end
+creates anything in the module's data folder or the real inprocess folder. The end-to-end
 test runs screener.py --vicarius as a subprocess on port 0 against a FakeS3.
 """
 
@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from screener import config
-from screener.vicarius import VicariusConfigError, load_vicarius_paths
+from screener.vicarius import WORK_ROOT_ENV, VicariusConfigError, load_vicarius_paths
 from tests.app_helpers import Client
 from tests.fakes3 import FakeS3
 
@@ -24,6 +24,12 @@ ENTRY_POINT = PROJECT_ROOT / "screener.py"
 LAUNCH_SCRIPT = PROJECT_ROOT / "scripts" / "launch_sponge_screener.sh"
 SHIPPED_INI = PROJECT_ROOT / "config" / "vicarius.ini"
 WAIT_SECONDS = 60.0
+
+
+@pytest.fixture(autouse=True)
+def no_work_root_override(monkeypatch):
+    """Every test reads the work folder from its own ini file unless it sets the variable itself."""
+    monkeypatch.delenv(WORK_ROOT_ENV, raising=False)
 
 
 def write_ini(folder: Path, body: str) -> Path:
@@ -85,11 +91,46 @@ def test_missing_work_root_directly_on_a_mount_point_is_allowed(tmp_path, monkey
     assert load_vicarius_paths(ini, tmp_path / "module").cache_dir == mount / "sponge_screener" / "cache"
 
 
-def test_shipped_ini_names_a_work_folder_off_the_synced_drive():
-    """The committed ini points at /mnt/tear, outside the module folder (the parent may be absent on another machine)."""
+def test_shipped_ini_names_the_module_data_folder_off_the_synced_drive():
+    """The committed ini points at the module's folder in the data home, outside the module folder."""
     text = SHIPPED_INI.read_text(encoding="utf-8")
-    assert "work_root = /mnt/tear/sponge_screener" in text
+    assert "work_root = /mnt/rip/vicarius_data/sponge_screener" in text
+    assert "/mnt/tear" not in text
     assert "/mnt/rip/vicarius_drive" not in text.split("[vicarius]", 1)[1]
+
+
+def test_work_root_variable_overrides_the_ini(tmp_path, monkeypatch):
+    """The variable names the work folder in place of the ini's value; the ini still needs its own."""
+    (tmp_path / "ini_work").mkdir()
+    (tmp_path / "env_work").mkdir()
+    ini = write_ini(tmp_path, f"[vicarius]\nwork_root = {tmp_path / 'ini_work'}\n")
+    monkeypatch.setenv(WORK_ROOT_ENV, f"  {tmp_path / 'env_work'}  ")
+    assert load_vicarius_paths(ini, tmp_path / "module").cache_dir == tmp_path / "env_work" / "cache"
+    monkeypatch.setenv(WORK_ROOT_ENV, "")
+    assert load_vicarius_paths(ini, tmp_path / "module").cache_dir == tmp_path / "ini_work" / "cache"
+
+
+@pytest.mark.parametrize("value, fragment", [("relative/work", "not an absolute path"), ("/tmp/a\x07b", "control character")])
+def test_bad_work_root_variable_is_refused(tmp_path, monkeypatch, value, fragment):
+    (tmp_path / "work").mkdir()
+    ini = write_ini(tmp_path, f"[vicarius]\nwork_root = {tmp_path / 'work'}\n")
+    monkeypatch.setenv(WORK_ROOT_ENV, value)
+    with pytest.raises(VicariusConfigError, match=f"{WORK_ROOT_ENV}: .*{fragment}"):
+        load_vicarius_paths(ini, tmp_path / "module")
+
+
+def test_work_root_variable_gets_the_same_folder_checks(tmp_path, monkeypatch):
+    """A variable inside the module folder, or on a missing folder off any mount, is refused like the ini's value."""
+    module = tmp_path / "sponge_screener"
+    module.mkdir()
+    (tmp_path / "work").mkdir()
+    ini = write_ini(tmp_path, f"[vicarius]\nwork_root = {tmp_path / 'work'}\n")
+    monkeypatch.setenv(WORK_ROOT_ENV, str(module / "cache"))
+    with pytest.raises(VicariusConfigError, match="drive sync copies"):
+        load_vicarius_paths(ini, module)
+    monkeypatch.setenv(WORK_ROOT_ENV, str(tmp_path / "absent" / "sponge_screener"))
+    with pytest.raises(VicariusConfigError, match="is that disk mounted"):
+        load_vicarius_paths(ini, module)
 
 
 @pytest.mark.parametrize(
