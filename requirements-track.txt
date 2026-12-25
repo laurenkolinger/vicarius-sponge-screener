@@ -3,8 +3,9 @@
 # ==============================================================================
 # screener/track_worker.py runs under .venv-track/bin/python and needs OpenCV's
 # CSRT tracker (the contrib build) and numpy. Without this environment the app
-# works and the marks stay where they were clicked.
+# works and the marks stay where they were clicked. The versions are the ones
+# the tracking tests pass with.
 # ==============================================================================
 
-opencv-contrib-python-headless
-numpy
+opencv-contrib-python-headless==5.0.0.93
+numpy==2.5.4
