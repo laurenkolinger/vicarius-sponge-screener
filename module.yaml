@@ -7,7 +7,7 @@
 # scripts/launch_sponge_screener.sh as `screener.py --vicarius`; each run
 # folder under inprocess/ is one screening dataset. tests/test_module_yaml.py
 # fails when the version, the port or the launch script drift from the code.
-# display_name and tags were settled on 2026-12-31 (LO); change them here and in the module list record together.
+# display_name and tags are the values in use; change them here and in the module list record together.
 # ==============================================================================
 
 name: "sponge_screener"
