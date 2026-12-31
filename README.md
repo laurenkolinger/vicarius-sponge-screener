@@ -2,7 +2,7 @@
 
 Sponge Screener lets a person build sponge ground truth from TCRMP transect video, one click and one species pick per sighting.
 
-- Tags: TCRMP, AI (working tags) | Version: 1.4.2 | Status: draft VICARIUS module | Owner: Lauren K Olinger
+- Tags: TCRMP, AI | Version: 1.4.2 | Status: draft VICARIUS module | Owner: Lauren K Olinger
 - Repo: [laurenkolinger/vicarius-sponge-screener](https://github.com/laurenkolinger/vicarius-sponge-screener) (public) | Related studies: none yet
 
 ## What it does and why it exists

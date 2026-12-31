@@ -7,12 +7,12 @@
 # scripts/launch_sponge_screener.sh as `screener.py --vicarius`; each run
 # folder under inprocess/ is one screening dataset. tests/test_module_yaml.py
 # fails when the version, the port or the launch script drift from the code.
-# display_name and tags are working values waiting for Lauren's answer.
+# display_name and tags were settled on 2026-12-31 (LO); change them here and in the module list record together.
 # ==============================================================================
 
 name: "sponge_screener"
-display_name: "Sponge Screener"   # working name, waiting for Lauren
-tags: ["TCRMP", "AI"]             # working tags, waiting for Lauren
+display_name: "Sponge Screener"
+tags: ["TCRMP", "AI"]
 hidden: false
 hidden_reason: ""
 version: "1.4.2"                  # the only place the version is written; screener/codeinfo.py reads it
